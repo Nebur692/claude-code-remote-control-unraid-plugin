@@ -1,12 +1,28 @@
 <?xml version='1.0' standalone='yes'?>
 
-<PLUGIN name="claude-code" author="Nebur692" version="2026.11.25.2"
+<PLUGIN name="claude-code" author="Nebur692" version="2026.12.02"
         launch="Settings/claude-code"
         pluginURL="https://raw.githubusercontent.com/Nebur692/claude-code-remote-control-unraid-plugin/main/claude-code.plg"
         supportURL="https://github.com/Nebur692/claude-code-remote-control-unraid-plugin/issues"
         min="6.12.0">
 
 <CHANGES>
+###2026.12.02
+- Remote Control works again on newer Unraid (issue #8, found and traced by
+  stefanrenne). The coreutils that comes with Unraid 7.3 and 7.4 no longer
+  accepts "tail -c N" with a space before the number, and the plugin used it
+  in four places. The worst one was in the pipe behind each bridge: tail quit
+  at once, the bridge died with it a second after starting and the supervisor
+  restarted it every few seconds, each time with a new session and nothing in
+  the log. The other three stopped the log from being cut down to size and
+  session ids from reaching the history. All four now use "tail --bytes=N",
+  which every version accepts. A bridge started before updating keeps running
+  the old code until Stop and Start.
+- The log is no longer emptied if cutting it down fails: it is left as it was.
+- Session history: folders whose name has a dot, an underscore or a space
+  (such as /mnt/user/git/nl.example.app) show as their path again, not as
+  Claude Code's encoded folder name. When Claude Code writes the real path
+  into its bridge-pointer.json, that path is used as it is.
 ###2026.11.25.2
 - Permissions tab: a "Starting point" for each file (issue #7). Claude Code
   runs as root here and nothing is refused outright by default. A few
@@ -2022,7 +2038,7 @@ prune_versions
      taken over as "most recent"; see the connect subcommand and the
      Settings page's Session ID field. -->
 <FILE Name="/usr/local/emhttp/plugins/claude-code/scripts/remote-control.sh" Mode="0755">
-<SHA256>7a8763c9f0beb9de38443b1ab59ec6a79a16e4a86844cd3a64e4ca5273f42175</SHA256>
+<SHA256>ceeddb07ad72592d93c22651ce840495ba4168ce5a9cf02fe731fde47872b2b5</SHA256>
 <INLINE>
 <![CDATA[
 #!/bin/bash
@@ -2396,7 +2412,7 @@ watch_for_sessions() {
     local offset="$1" rc_dir="$2" parent="$3" sid
     while kill -0 "$parent" 2>/dev/null; do
         sleep "$SESSION_POLL_SECONDS"
-        sid=$(tail -c "+$((offset + 1))" "$LOGFILE" 2>/dev/null | extract_sid)
+        sid=$(tail --bytes="+$((offset + 1))" "$LOGFILE" 2>/dev/null | extract_sid)
         [ -n "$sid" ] && record_sid "$sid" "$rc_dir"
         # Ids already read; from here on only what comes after the cut counts.
         trim_log && offset=$(stat -c %s "$LOGFILE" 2>/dev/null || echo 0)
@@ -2412,7 +2428,12 @@ trim_log() {
     size=$(stat -c %s "$LOGFILE" 2>/dev/null || echo 0)
     [ "$size" -gt "$RC_LOG_MAX_BYTES" ] || return 1
     tmp=$(mktemp /var/run/claude-remote-control-log.XXXXXX) || return 1
-    tail -c "$RC_LOG_KEEP_BYTES" "$LOGFILE" > "$tmp" 2>/dev/null
+    # Leaves the log alone if the copy fails: rewriting it from an empty copy
+    # would throw away the whole log instead of its oldest part.
+    if ! tail --bytes="$RC_LOG_KEEP_BYTES" "$LOGFILE" > "$tmp" 2>/dev/null || [ ! -s "$tmp" ]; then
+        rm -f "$tmp"
+        return 1
+    fi
     {
         echo "=== Log cut to its last $((RC_LOG_KEEP_BYTES / 1024)) KB: it had reached $((size / 1024)) KB. $(date) ==="
         cat "$tmp"
@@ -2438,9 +2459,9 @@ run_claude() {
     watch_for_sessions "$offset" "$rc_dir" "$self" > /dev/null 2>&1 &
     watcher=$!
     if [ -n "$PROFILE_ENV" ]; then
-        output=$(env "$PROFILE_ENV" claude remote-control "$@" --remote-control-session-name-prefix "$NAME_PREFIX" 2>&1 < /dev/null | tee -a "$LOGFILE" | tail -c "$RC_OUTPUT_KEEP_BYTES"; exit "${PIPESTATUS[0]}")
+        output=$(env "$PROFILE_ENV" claude remote-control "$@" --remote-control-session-name-prefix "$NAME_PREFIX" 2>&1 < /dev/null | tee -a "$LOGFILE" | tail --bytes="$RC_OUTPUT_KEEP_BYTES"; exit "${PIPESTATUS[0]}")
     else
-        output=$(claude remote-control "$@" --remote-control-session-name-prefix "$NAME_PREFIX" 2>&1 < /dev/null | tee -a "$LOGFILE" | tail -c "$RC_OUTPUT_KEEP_BYTES"; exit "${PIPESTATUS[0]}")
+        output=$(claude remote-control "$@" --remote-control-session-name-prefix "$NAME_PREFIX" 2>&1 < /dev/null | tee -a "$LOGFILE" | tail --bytes="$RC_OUTPUT_KEEP_BYTES"; exit "${PIPESTATUS[0]}")
     fi
     echo "$?" > "$EXITFILE"
     kill "$watcher" 2>/dev/null
@@ -5314,7 +5335,7 @@ respond([
 <!-- Shared preamble and styling for the tabs. Every tab requires this once,
      so the state it computes is worked out a single time per request. -->
 <FILE Name="/usr/local/emhttp/plugins/claude-code/include/common.php" Mode="0644">
-<SHA256>6e958ffebef636c4c801618402a64902a78e24c545a59387ec760d4f5ee3ae51</SHA256>
+<SHA256>5abba246da7cf3464d4046f86cc4cb6cbfd6c7301f7f3c254706c6cdad175c11</SHA256>
 <INLINE>
 <![CDATA[
 <?php
@@ -5686,28 +5707,33 @@ $rc_running = $rc_main['running'];
 $rc_log_name = $rc_main['log_name'];
 $rc_log_exists = $rc_main['log_exists'];
 
-// Claude names each project folder after its directory with "/" replaced by
-// "-", which is ambiguous: a literal "-" inside a folder name encodes exactly
-// the same way. Resolve it by testing candidate splits against the real
-// filesystem, falling back to the raw key when nothing matches (the directory
-// may simply not exist any more).
+// Claude names each project folder after its directory with every character
+// other than a letter or a digit replaced by "-", so "/", ".", "_", " " and a
+// literal "-" all look the same. Resolve it against the real filesystem: at
+// each level, look for an entry whose name encodes to the start of what is
+// left. Falls back to the raw key when nothing matches (the directory may
+// simply not exist any more, or the key was shortened for a very long path).
 function claude_decode_project_dir($key) {
-    $tokens = explode('-', $key);
-    array_shift($tokens); // leading "" produced by the root slash
-    if (!$tokens) return '/';
-    $walk = function($prefix, $i) use (&$walk, $tokens) {
-        if ($i >= count($tokens)) return $prefix;
-        $seg = '';
-        for ($j = $i; $j < count($tokens); $j++) {
-            $seg = ($seg === '') ? $tokens[$j] : $seg . '-' . $tokens[$j];
-            $cand = ($prefix === '/' ? '/' : "$prefix/") . $seg;
+    if ($key === '' || $key[0] !== '-') return $key;
+    $walk = function($prefix, $rest) use (&$walk) {
+        if ($rest === '') return $prefix;
+        $entries = @scandir($prefix);
+        if ($entries === false) return null;
+        foreach ($entries as $e) {
+            if ($e === '.' || $e === '..') continue;
+            $enc = preg_replace('/[^A-Za-z0-9]/u', '-', $e);
+            if ($enc === null || $enc === '') continue;
+            if ($rest === $enc) $next = '';
+            elseif (strncmp($rest, "$enc-", strlen($enc) + 1) === 0) $next = substr($rest, strlen($enc) + 1);
+            else continue;
+            $cand = ($prefix === '/' ? '/' : "$prefix/") . $e;
             if (!is_dir($cand)) continue;
-            $found = $walk($cand, $j + 1);
+            $found = $walk($cand, $next);
             if ($found !== null) return $found;
         }
         return null;
     };
-    $resolved = $walk('/', 0);
+    $resolved = $walk('/', substr($key, 1));
     return $resolved !== null ? $resolved : $key;
 }
 
@@ -5756,7 +5782,10 @@ foreach (glob("$appdata_path/.claude/projects/*/bridge-pointer.json") ?: [] as $
         $bp_live = $bp_cmd !== false && strpos($bp_cmd, 'claude') !== false;
     }
     $bp_key = basename(dirname($bp_file));
-    $bp_dir = claude_decode_project_dir($bp_key);
+    // Newer versions of Claude Code write the real path into the pointer;
+    // decoding the folder name is only the fallback for older ones.
+    $bp_dir = (isset($bp['dir']) && is_string($bp['dir']) && $bp['dir'] !== '' && $bp['dir'][0] === '/')
+        ? $bp['dir'] : claude_decode_project_dir($bp_key);
     if (!isset($rc_history[$bp_sid]) || $bp_ts >= $rc_history[$bp_sid]['ts']) {
         $rc_history[$bp_sid] = [
             'time'      => date('c', $bp_ts),
@@ -10705,7 +10734,7 @@ if ! grep -q "rc.claude-code" "$GO_FILE" 2>/dev/null; then
 
     echo ""
     echo "-----------------------------------------------------------"
-    echo " Claude Code plugin v2026.11.25.2 has been installed!"
+    echo " Claude Code plugin v2026.12.02 has been installed!"
     echo ""
     echo " To use: Open terminal and run: claude"
     echo " Web UI: Settings -> Utilities -> Claude Code"
