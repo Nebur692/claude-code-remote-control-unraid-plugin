@@ -255,6 +255,45 @@ the array starts would land in RAM and stop Unraid from mounting the user shares
 stopped when the array stops, so the disks unmount cleanly, and comes back by itself for every
 account that was running once the array is started again.
 
+### 💾 Backup and restore
+
+Everything that makes an install yours lives in the appdata folder set on the Settings tab: the
+login, `settings.json`, `CLAUDE.md`, the agent memory, skills, the other accounts and the session
+history. Appdata Backup skips it because it isn't a container, so it needs its own backup.
+
+[`extras/claude-code-backup.sh`](https://raw.githubusercontent.com/Nebur692/claude-code-remote-control-unraid-plugin/main/extras/claude-code-backup.sh) is a ready-made script for the **User Scripts** plugin.
+Create a new script, paste it in, adjust the four settings at the top and pick a schedule (daily
+is a good default):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `DEST` | `/mnt/user/backups/claude-code` | Where the backups go. A share or pool; not the flash and not the appdata folder. |
+| `MODE` | `config` | `config`: login, settings, `CLAUDE.md`, memory, skills, accounts and the plugin's settings (a few MB). `full`: the whole folder, session transcripts included (can be GBs). |
+| `KEEP` | `7` | How many backups to keep. Older ones are removed. |
+| `INCLUDE_LOGIN` | `yes` | `yes` saves the login tokens, so a restore needs no new sign-in; anyone who can read the backup can use the account. `no` leaves them out. |
+
+Each run writes a dated folder with `appdata.tar.gz`, `flash.tar.gz` (the plugin's settings on the
+flash) and `INFO.txt`, readable only by root. It reads the appdata path from the plugin's settings,
+refuses to run while the array is stopped, and is safe to run while sessions are open. The cached
+Claude Code program is left out: it is downloaded again when needed.
+
+**Restore:** stop Remote Control on every account and close any `claude` in the terminal, then
+extract over the current folders (files in the backup are replaced, the rest are left alone). The
+appdata path is in `INFO.txt`:
+
+```bash
+B=/mnt/user/backups/claude-code/claude-code-backup-YYYYMMDD-HHMMSS
+tar -xzf "$B/appdata.tar.gz" -C /mnt/user/appdata/claude-code
+tar -xzf "$B/flash.tar.gz" -C /boot/config/plugins/claude-code
+```
+
+Then start Remote Control again. To pick single files, extract into an empty folder first.
+
+**Without internet at boot:** nothing extra is needed. Unraid installs the plugin at boot from its
+copy on the flash (`/boot/config/plugins/claude-code.plg`), which carries every file inside it,
+and Claude Code itself is restored from the copy cached in appdata. Internet is only needed to
+update, or when appdata has been lost and the program has to be downloaded again.
+
 ### 🩹 Troubleshooting
 
 Check the install log:
@@ -537,6 +576,47 @@ Con el array parado, el plugin no escribe nada en `/mnt`: lo que se creara ahí 
 el array acabaría en la RAM y Unraid ya no montaría los recursos compartidos. El Control Remoto se
 para al detener el array, para que los discos se desmonten limpiamente, y vuelve solo, en cada
 cuenta que estaba funcionando, en cuanto el array se arranca de nuevo.
+
+### 💾 Copia de seguridad y restauración
+
+Todo lo que hace tuya una instalación vive en la carpeta de appdata de la pestaña Ajustes: el
+inicio de sesión, `settings.json`, `CLAUDE.md`, la memoria del agente, las skills, las demás
+cuentas y el historial de sesiones. Appdata Backup se la salta porque no es un contenedor, así que
+necesita su propia copia.
+
+[`extras/claude-code-backup.sh`](https://raw.githubusercontent.com/Nebur692/claude-code-remote-control-unraid-plugin/main/extras/claude-code-backup.sh) es un guion listo para el plugin **User Scripts**. Crea un
+guion nuevo, pégalo, ajusta los cuatro valores de arriba y elige una programación (diaria es un
+buen punto de partida):
+
+| Ajuste | Por defecto | Qué hace |
+|---|---|---|
+| `DEST` | `/mnt/user/backups/claude-code` | Dónde se guardan las copias. Un share o un pool; ni la flash ni la carpeta de appdata. |
+| `MODE` | `config` | `config`: inicio de sesión, ajustes, `CLAUDE.md`, memoria, skills, cuentas y ajustes del plugin (pocos MB). `full`: la carpeta entera, con las transcripciones de las sesiones (pueden ser GB). |
+| `KEEP` | `7` | Cuántas copias conservar. Las más antiguas se borran. |
+| `INCLUDE_LOGIN` | `yes` | `yes` guarda los tokens de inicio de sesión, así que al restaurar no hay que volver a entrar; quien pueda leer la copia puede usar la cuenta. `no` los deja fuera. |
+
+Cada ejecución escribe una carpeta con fecha con `appdata.tar.gz`, `flash.tar.gz` (los ajustes del
+plugin en la flash) e `INFO.txt`, legibles solo por root. Lee la ruta de appdata de los ajustes del
+plugin, no se ejecuta con el array parado y se puede lanzar con sesiones abiertas. El programa
+Claude Code en caché queda fuera: se vuelve a descargar cuando hace falta.
+
+**Restaurar:** detén el Control Remoto en todas las cuentas y cierra cualquier `claude` abierto en
+la terminal; luego extrae encima de las carpetas actuales (se sustituyen los archivos que hay en la
+copia y el resto se queda como está). La ruta de appdata está en `INFO.txt`:
+
+```bash
+B=/mnt/user/backups/claude-code/claude-code-backup-AAAAMMDD-HHMMSS
+tar -xzf "$B/appdata.tar.gz" -C /mnt/user/appdata/claude-code
+tar -xzf "$B/flash.tar.gz" -C /boot/config/plugins/claude-code
+```
+
+Después vuelve a iniciar el Control Remoto. Para recuperar archivos sueltos, extrae primero en una
+carpeta vacía.
+
+**Sin internet al arrancar:** no hace falta nada más. Unraid instala el plugin al arrancar desde su
+copia en la flash (`/boot/config/plugins/claude-code.plg`), que lleva todos los archivos dentro, y
+Claude Code se recupera de la copia guardada en appdata. Solo hace falta internet para actualizar,
+o si se ha perdido la appdata y hay que volver a descargar el programa.
 
 ### 🩹 Solución de problemas
 
