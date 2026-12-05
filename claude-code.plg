@@ -1,12 +1,23 @@
 <?xml version='1.0' standalone='yes'?>
 
-<PLUGIN name="claude-code" author="Nebur692" version="2026.12.02"
+<PLUGIN name="claude-code" author="Nebur692" version="2026.12.06"
         launch="Settings/claude-code"
         pluginURL="https://raw.githubusercontent.com/Nebur692/claude-code-remote-control-unraid-plugin/main/claude-code.plg"
         supportURL="https://github.com/Nebur692/claude-code-remote-control-unraid-plugin/issues"
         min="6.12.0">
 
 <CHANGES>
+###2026.12.06
+- Remote Control no longer comes back while the array is stopping. Stopping
+  the array stops every bridge so the disks can unmount, but while they were
+  still unmounting the watchdog (every 5 minutes) saw appdata mounted and
+  started Remote Control again, which kept files open under appdata. Now
+  nothing starts it from the moment the array begins to stop until it is up
+  again; pressing Start in between says it is waiting for the array.
+- A bridge brought back by the watchdog works again. The watchdog runs from
+  cron, whose PATH has neither /usr/local/bin nor /root/.local/bin, so the
+  bridge it started could not find claude and restarted every 5 seconds
+  with status 127. The Remote Control script now sets its own PATH.
 ###2026.12.02
 - Remote Control works again on newer Unraid (issue #8, found and traced by
   stefanrenne). The coreutils that comes with Unraid 7.3 and 7.4 no longer
@@ -2038,10 +2049,16 @@ prune_versions
      taken over as "most recent"; see the connect subcommand and the
      Settings page's Session ID field. -->
 <FILE Name="/usr/local/emhttp/plugins/claude-code/scripts/remote-control.sh" Mode="0755">
-<SHA256>ceeddb07ad72592d93c22651ce840495ba4168ce5a9cf02fe731fde47872b2b5</SHA256>
+<SHA256>f07b6789a6afabaefa2317bd96c054efdddf933654412773739271c08ca5bddd</SHA256>
 <INLINE>
 <![CDATA[
 #!/bin/bash
+
+# Where claude lives, whoever started this. The page and the event scripts pass
+# a full PATH, but cron does not (/bin:/sbin:/usr/bin:/usr/sbin on Unraid), so a
+# supervisor brought back by the watchdog found no claude and restarted it every
+# 5 seconds with status 127. Same order as the page uses.
+export PATH="/usr/local/bin:/root/.local/bin:$PATH"
 
 PLUGIN_CFG="/boot/config/plugins/claude-code/claude-code.cfg"
 HISTORY_FILE="/boot/config/plugins/claude-code/session-history.log"
@@ -2053,6 +2070,11 @@ SESSION_POLL_SECONDS=3
 # to come back after a reboot (RC_AUTOSTART_<account>).
 RC_PERSIST_DIR="/boot/config/plugins/claude-code/rc-enabled"
 RC_RESTORED_FLAG="/var/run/claude-remote-control.restored"
+# Set when the array starts to stop (event/unmounting_disks) and cleared when it
+# is up again (event/disks_mounted). In between nothing starts a bridge: the
+# disks can take minutes to unmount, or never manage to, and until they are gone
+# appdata still looks mounted.
+RC_ARRAY_STOPPING_FLAG="/var/run/claude-remote-control.array-stopping"
 # A bridge's log sits in /var/log, a 128 MB RAM disk shared with the syslog.
 # The CLI redraws its status screen into it, about once a second in server
 # mode, so left alone it fills that disk within days and the syslog goes quiet.
@@ -2543,7 +2565,9 @@ close_inherited_fds() {
 # mounted filesystem. Says which one is not, or nothing.
 unmounted_reason() {
     local rc_dir="$1"
-    if ! cc_path_mounted "$APPDATA_PATH"; then
+    if [ -f "$RC_ARRAY_STOPPING_FLAG" ]; then
+        echo "the array is stopping"
+    elif ! cc_path_mounted "$APPDATA_PATH"; then
         echo "appdata ($APPDATA_PATH) is not mounted"
     elif ! cc_path_mounted "$rc_dir"; then
         echo "its folder $rc_dir is on a disk that is not mounted"
@@ -3316,6 +3340,9 @@ case "$CMD" in
         cc_log "Remote Control session '$SLOT' removed from account '$PROFILE'"
         ;;
     array-stop)
+        # First, so neither the watchdog nor a supervisor's own loop starts
+        # anything again while the disks are being unmounted.
+        touch "$RC_ARRAY_STOPPING_FLAG"
         for i in $(all_instances); do
             ( select_instance "$i"; array_stop_one ) &
         done
@@ -10596,7 +10623,7 @@ Settings=Ajustes
      plugins/<name>/event/<event> for every plugin (/usr/local/sbin/emhttp_event).
      Issue #2: appdata only exists while the array is started. -->
 <FILE Name="/usr/local/emhttp/plugins/claude-code/event/disks_mounted" Mode="0755">
-<SHA256>5f9f2670b83dd74c73da75ef31373f22b2b5d338efe67a0e5f157bf45451f87d</SHA256>
+<SHA256>fc5eb3da496ca87522997f534faecd879616ea16eb26c5a206e40fe4238845e0</SHA256>
 <INLINE>
 <![CDATA[
 #!/bin/bash
@@ -10606,6 +10633,8 @@ Settings=Ajustes
 # array stopped. emhttpd waits for this script to finish before it carries on
 # starting the array, so the work goes to the background, in a session of its
 # own. At boot this overlaps the startup install, which holds the same lock.
+# The array is up again: Remote Control may start (see unmounting_disks).
+rm -f /var/run/claude-remote-control.array-stopping
 setsid bash -c '
     /usr/local/emhttp/plugins/claude-code/scripts/install-claude.sh array-up >> /var/log/claude-code-install.log 2>&1
     /usr/local/emhttp/plugins/claude-code/scripts/remote-control.sh watchdog > /dev/null 2>&1
@@ -10734,7 +10763,7 @@ if ! grep -q "rc.claude-code" "$GO_FILE" 2>/dev/null; then
 
     echo ""
     echo "-----------------------------------------------------------"
-    echo " Claude Code plugin v2026.12.02 has been installed!"
+    echo " Claude Code plugin v2026.12.06 has been installed!"
     echo ""
     echo " To use: Open terminal and run: claude"
     echo " Web UI: Settings -> Utilities -> Claude Code"
@@ -10792,7 +10821,7 @@ for pidfile in /var/run/claude-remote-control*.pid; do
     rm -f "$pidfile"
 done
 rm -f /var/run/claude-remote-control*.enabled /var/run/claude-remote-control*.pin /var/run/claude-remote-control*.fresh /var/run/claude-remote-control*.exit
-rm -f /var/run/claude-remote-control.restored
+rm -f /var/run/claude-remote-control.restored /var/run/claude-remote-control.array-stopping
 # The flash copy of what was running: removing the plugin stops everything, so
 # a reinstall must not bring any of it back after the next reboot.
 rm -rf /boot/config/plugins/claude-code/rc-enabled
