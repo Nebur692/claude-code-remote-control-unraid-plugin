@@ -1,12 +1,40 @@
 <?xml version='1.0' standalone='yes'?>
 
-<PLUGIN name="claude-code" author="Nebur692" version="2026.12.06"
+<PLUGIN name="claude-code" author="Nebur692" version="2026.12.22"
         launch="Settings/claude-code"
         pluginURL="https://raw.githubusercontent.com/Nebur692/claude-code-remote-control-unraid-plugin/main/claude-code.plg"
         supportURL="https://github.com/Nebur692/claude-code-remote-control-unraid-plugin/issues"
         min="6.12.0">
 
 <CHANGES>
+###2026.12.22
+- Up to date with Claude Code 2.1.355 (2.1.333 to 2.1.355 reviewed).
+- Claude Code Config tab: Opus 5.6 and Sonnet 5.6 in the model list, and the
+  preset is now Optimized for Opus 5.6. They need Claude Code 2.1.354, so the
+  preset follows the latest update channel, not stable. A model you chose by
+  its full name is not changed. The help says what is different on them: effort
+  starts at medium, a level saved for Opus 5.5 does not carry over, and Opus
+  5.6 has no fast mode.
+- The Remote Control log is short and readable. Claude Code stopped repeating
+  its whole status block every second in 2.1.333, but only when it writes to a
+  file, and the plugin gave it a pipe, so the log kept growing by more than
+  100 KB a minute. It now writes to the log file itself: one dated line for
+  each thing that happens. Stop and Start a bridge once for this to apply.
+- In server mode, "Session" keeps linking to the server and not to whichever
+  of its sessions connected last.
+- Accounts that share with the main one also get its rules, output-styles and
+  workflows folders. Since Claude Code 2.1.347 an account with a folder of its
+  own no longer loads the rules in ~/.claude, so extra accounts had lost them.
+  Applied the next time each account starts. Accounts set to keep everything
+  of their own no longer get the main one's CLAUDE.md either; that is Claude
+  Code's change, and what that mode means.
+- The Advisor setting is gone from the Config tab: Anthropic turns the advisor
+  off on 5 January 2027 and recommends one strong model instead. A value
+  already in your settings.json is left as it is.
+- Updated help: Bash(rm *) and the like no longer cover a command run through
+  xargs, acceptEdits asks before mv, a Yes in Disable Remote Control counts
+  from any settings file, and in server mode a new session at claude.ai/code
+  can begin in a subfolder of the account's directory.
 ###2026.12.06
 - Remote Control no longer comes back while the array is stopping. Stopping
   the array stops every bridge so the disks can unmount, but while they were
@@ -2049,7 +2077,7 @@ prune_versions
      taken over as "most recent"; see the connect subcommand and the
      Settings page's Session ID field. -->
 <FILE Name="/usr/local/emhttp/plugins/claude-code/scripts/remote-control.sh" Mode="0755">
-<SHA256>f07b6789a6afabaefa2317bd96c054efdddf933654412773739271c08ca5bddd</SHA256>
+<SHA256>0eef16a768d2b90233600c6e8d53161a7b14d92a7b455bcc4193dc6296f465b4</SHA256>
 <INLINE>
 <![CDATA[
 #!/bin/bash
@@ -2076,9 +2104,10 @@ RC_RESTORED_FLAG="/var/run/claude-remote-control.restored"
 # appdata still looks mounted.
 RC_ARRAY_STOPPING_FLAG="/var/run/claude-remote-control.array-stopping"
 # A bridge's log sits in /var/log, a 128 MB RAM disk shared with the syslog.
-# The CLI redraws its status screen into it, about once a second in server
-# mode, so left alone it fills that disk within days and the syslog goes quiet.
-# Past the limit it is cut down to its most recent part.
+# Up to Claude Code 2.1.332 the CLI redraws its status screen into it about once
+# a second, which fills that disk within days and the syslog goes quiet. Since
+# then it writes one dated line per event instead, but only when its output is a
+# file (see run_claude). Past the limit the log is cut to its most recent part.
 RC_LOG_MAX_BYTES=4194304
 RC_LOG_KEEP_BYTES=1048576
 # How much of one attempt's output is kept in memory to look for error
@@ -2155,6 +2184,9 @@ set_profile() {
     # The exit status of the last "claude remote-control" attempt. run_claude
     # runs inside a command substitution, so a variable would not survive it.
     EXITFILE="/var/run/claude-remote-control$SUFFIX.exit"
+    # Where in the log the current attempt's output begins, in bytes. Moved back
+    # by trim_log when it cuts the log.
+    STARTFILE="/var/run/claude-remote-control$SUFFIX.logstart"
 
     # The environment that selects this account, from the script that owns that
     # decision. Empty for the main account.
@@ -2386,8 +2418,8 @@ seed_slot_rules() {
 # own "Error: Session session_X not found" lines. That is how a session id
 # that had never worked ended up saved as an account's own session and then
 # resumed on every start, forever. Only the URL of an attached session counts,
-# printed either as the "Continue coding in..." line or as the terminal
-# hyperlink claude writes once the bridge is up.
+# printed as the "Connected" line or, by versions before 2.1.333, as the
+# "Continue coding in..." line or the terminal hyperlink of its status screen.
 extract_sid() {
     grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' \
         | grep -aoE 'session_[A-Za-z0-9]+' | tail -1
@@ -2442,11 +2474,11 @@ watch_for_sessions() {
 }
 
 # Cuts this bridge's log down to its most recent part once it passes the limit.
-# In place, not with a new file: the running "tee -a" keeps writing to the one
-# it opened, and in append mode its next line lands at the new end. Returns 0
+# In place, not with a new file: the running claude keeps writing to the one it
+# opened, and in append mode its next line lands at the new end. Returns 0
 # only when it cut something.
 trim_log() {
-    local size tmp
+    local size tmp head start
     size=$(stat -c %s "$LOGFILE" 2>/dev/null || echo 0)
     [ "$size" -gt "$RC_LOG_MAX_BYTES" ] || return 1
     tmp=$(mktemp /var/run/claude-remote-control-log.XXXXXX) || return 1
@@ -2456,11 +2488,19 @@ trim_log() {
         rm -f "$tmp"
         return 1
     fi
+    head="=== Log cut to its last $((RC_LOG_KEEP_BYTES / 1024)) KB: it had reached $((size / 1024)) KB. $(date) ==="
     {
-        echo "=== Log cut to its last $((RC_LOG_KEEP_BYTES / 1024)) KB: it had reached $((size / 1024)) KB. $(date) ==="
+        printf '%s\n' "$head"
         cat "$tmp"
     } > "$LOGFILE"
     rm -f "$tmp"
+    # The current attempt's output now begins earlier in the file, or right
+    # after the line above if its first part went with the cut.
+    head=$(printf '%s\n' "$head" | wc -c)
+    start=$(cat "$STARTFILE" 2>/dev/null)
+    start=$((${start:-0} - (size - RC_LOG_KEEP_BYTES) + head))
+    [ "$start" -lt "$head" ] && start="$head"
+    echo "$start" > "$STARTFILE"
     return 0
 }
 
@@ -2468,10 +2508,16 @@ trim_log() {
 # echoing claude's combined output so callers can still grep it for the
 # archived/no-session markers. The watcher is detached from stdout so it
 # can't hold the caller's command substitution open after claude exits.
+#
+# claude writes straight to the log file, not through a pipe: since 2.1.333 it
+# looks at where its output goes, and only for a regular file (or the systemd
+# journal) does it stop writing its whole status block again every second. The
+# attempt's output is read back from the log afterwards.
 run_claude() {
     local rc_dir="$1"; shift
-    local offset watcher output self
+    local offset watcher output self start
     offset=$(stat -c %s "$LOGFILE" 2>/dev/null || echo 0)
+    echo "$offset" > "$STARTFILE"
     # $BASHPID, not $$: run_claude may itself be running inside a subshell, and
     # the watcher has to follow that subshell, not the top-level script. It has
     # to be captured into a variable first, too: written inline as an argument
@@ -2481,13 +2527,15 @@ run_claude() {
     watch_for_sessions "$offset" "$rc_dir" "$self" > /dev/null 2>&1 &
     watcher=$!
     if [ -n "$PROFILE_ENV" ]; then
-        output=$(env "$PROFILE_ENV" claude remote-control "$@" --remote-control-session-name-prefix "$NAME_PREFIX" 2>&1 < /dev/null | tee -a "$LOGFILE" | tail --bytes="$RC_OUTPUT_KEEP_BYTES"; exit "${PIPESTATUS[0]}")
+        env "$PROFILE_ENV" claude remote-control "$@" --remote-control-session-name-prefix "$NAME_PREFIX" >> "$LOGFILE" 2>&1 < /dev/null
     else
-        output=$(claude remote-control "$@" --remote-control-session-name-prefix "$NAME_PREFIX" 2>&1 < /dev/null | tee -a "$LOGFILE" | tail --bytes="$RC_OUTPUT_KEEP_BYTES"; exit "${PIPESTATUS[0]}")
+        claude remote-control "$@" --remote-control-session-name-prefix "$NAME_PREFIX" >> "$LOGFILE" 2>&1 < /dev/null
     fi
     echo "$?" > "$EXITFILE"
     kill "$watcher" 2>/dev/null
     wait "$watcher" 2>/dev/null
+    start=$(cat "$STARTFILE" 2>/dev/null)
+    output=$(tail --bytes="+$((${start:-0} + 1))" "$LOGFILE" 2>/dev/null | tail --bytes="$RC_OUTPUT_KEEP_BYTES" | tr -d '\0')
     # Also record on exit, in case the attempt was shorter than one poll.
     record_sid "$(printf '%s\n' "$output" | extract_sid)" "$rc_dir"
     printf '%s\n' "$output"
@@ -2887,7 +2935,7 @@ disable_flag() {
 
 stop_running() {
     disable_flag
-    rm -f "$EXITFILE"
+    rm -f "$EXITFILE" "$STARTFILE"
     if [ -f "$PIDFILE" ]; then
         kill "$(cat "$PIDFILE")" 2>/dev/null
         rm -f "$PIDFILE"
@@ -3525,7 +3573,7 @@ exit(1);
 <!-- Claude account profiles: several logins on one server, either sharing
      the agent memory and settings or fully isolated. -->
 <FILE Name="/usr/local/emhttp/plugins/claude-code/scripts/profiles.sh" Mode="0755">
-<SHA256>52cc6c03d71e09cd0a929bb2d62b393dc486cd27b7bb3c09a16a170eae6022c8</SHA256>
+<SHA256>a527a7eb6b49d2f35619df791764c4a672d339a921bc7f7739a531bd6ab08fef</SHA256>
 <INLINE>
 <![CDATA[
 #!/bin/bash
@@ -3649,7 +3697,13 @@ profile_env() {
 # permission rules, and sharing the file would let an extra account grant
 # itself -- and the main account -- a rule without passing through the
 # one-way sync.
-SHARED_LINKS="projects settings.json plugins plans history.jsonl skills commands agents CLAUDE.md"
+#
+# rules/ is needed since Claude Code 2.1.347: until then the instructions in
+# ~/.claude were loaded even with CLAUDE_CONFIG_DIR set, so an extra account got
+# the main one's rules without a link. output-styles/ and workflows/ go with
+# what is already shared: settings.json can name a style, and a saved workflow is
+# run like a command.
+SHARED_LINKS="projects settings.json plugins plans history.jsonl skills commands agents rules output-styles workflows CLAUDE.md"
 
 SYNC_PHP="/usr/local/emhttp/plugins/claude-code/include/claude-sync.php"
 
@@ -5362,7 +5416,7 @@ respond([
 <!-- Shared preamble and styling for the tabs. Every tab requires this once,
      so the state it computes is worked out a single time per request. -->
 <FILE Name="/usr/local/emhttp/plugins/claude-code/include/common.php" Mode="0644">
-<SHA256>5abba246da7cf3464d4046f86cc4cb6cbfd6c7301f7f3c254706c6cdad175c11</SHA256>
+<SHA256>de26a7b921346fc05c842cae8d0f9057463b3283403c02f0a2f60dcc930bc59e</SHA256>
 <INLINE>
 <![CDATA[
 <?php
@@ -5558,15 +5612,21 @@ function cc_rc_log_state($log_file, $known_sid, $server) {
     $archived = '';
     if (file_exists($log_file)) {
         $tail = shell_exec("tail -n 300 " . escapeshellarg($log_file) . " 2>/dev/null");
-        if ($tail && preg_match_all('#https://claude\.ai/code[^\s]*#', $tail, $m) && !empty($m[0])) {
+        // In server mode the folder's URL is the right one: it lists every
+        // session the server holds. Looked for in the whole log, because since
+        // Claude Code 2.1.333 it is written only once, at the start, and the
+        // sessions' own URLs come after it.
+        if ($server) {
+            $session_url = trim((string)shell_exec("grep -aoE 'https://claude\\.ai/code\\?environment=[A-Za-z0-9_]+' "
+                . escapeshellarg($log_file) . " 2>/dev/null | tail -n 1"));
+        }
+        if ($session_url === '' && $tail && preg_match_all('#https://claude\.ai/code[^\s]*#', $tail, $m) && !empty($m[0])) {
             $session_url = end($m[0]);
         }
         // A freshly created session announces itself with an environment URL
         // rather than a session one, which opens the right place but does not
         // say which session it is. When the account's own id is known, link
         // straight at it: same destination, and it matches what the row says.
-        // In server mode the folder's URL is the right one: it lists every
-        // session the server holds.
         if (!$server && $known_sid !== '' && strpos($session_url, $known_sid) === false) {
             $session_url = "https://claude.ai/code/$known_sid";
         }
@@ -8240,7 +8300,7 @@ function cc_sync_value($v) {
 </FILE>
 
 <FILE Name="/usr/local/emhttp/plugins/claude-code/ClaudeCodeRemote.page">
-<SHA256>28b44d58d4f58d66e7f3f5c066b1a33908f10591889ce468fea341a327c81dd0</SHA256>
+<SHA256>b01045643e560e58b25df093bc05e110f7e9c4158ebe492404d43090d598f308</SHA256>
 <INLINE>
 <![CDATA[
 Menu="claude-code:3"
@@ -8397,8 +8457,8 @@ Tag="desktop"
 <input type="submit" value="<?=t('Save', 'Guardar')?>"></span></dd>
 </dl>
 <blockquote class="inline_help"><?=t(
-    'Turns this account\'s main session into a server that holds several sessions at once (the number is the most it will take; empty is Claude Code\'s own limit, 32). Stop and Start it after changing this. Turning it off goes back to resuming one session by its id. Each session is named on claude.ai or in the app, or with /rename inside the session: from Claude Code 2.1.329 that title shows on claude.ai and in the app too.',
-    'Convierte la sesión principal de esta cuenta en un servidor que sostiene varias sesiones a la vez (el número es el máximo que admite; vacío es el límite del propio Claude Code, 32). Detenlo e inícialo después de cambiarlo. Al quitarlo se vuelve a retomar una sola sesión por su id. Cada sesión se nombra en claude.ai o en la app, o con /rename dentro de la sesión: desde Claude Code 2.1.329 ese título también aparece en claude.ai y en la app.'
+    'Turns this account\'s main session into a server that holds several sessions at once (the number is the most it will take; empty is Claude Code\'s own limit, 32). Stop and Start it after changing this. Turning it off goes back to resuming one session by its id. Each session is named on claude.ai or in the app, or with /rename inside the session: from Claude Code 2.1.329 that title shows on claude.ai and in the app too. From 2.1.334 a new session started at claude.ai/code can also begin in a subfolder of this account\'s directory: pick this computer there, then the folder.',
+    'Convierte la sesión principal de esta cuenta en un servidor que sostiene varias sesiones a la vez (el número es el máximo que admite; vacío es el límite del propio Claude Code, 32). Detenlo e inícialo después de cambiarlo. Al quitarlo se vuelve a retomar una sola sesión por su id. Cada sesión se nombra en claude.ai o en la app, o con /rename dentro de la sesión: desde Claude Code 2.1.329 ese título también aparece en claude.ai y en la app. Desde la 2.1.334, una sesión nueva empezada en claude.ai/code también puede arrancar en una subcarpeta del directorio de esta cuenta: elige allí este equipo y luego la carpeta.'
 )?></blockquote>
 </form>
 
@@ -8673,7 +8733,7 @@ if ($rc_owner === '') {
 </FILE>
 
 <FILE Name="/usr/local/emhttp/plugins/claude-code/ClaudeCodeConfig.page">
-<SHA256>5a2ded94de14d91ced02bb75d643f2bcaa3554efd3b71d86e18b3809beee6f56</SHA256>
+<SHA256>4f18bbccb9c94572f9b3ed23fef19f28666f49a9436693e9438d4eb9402095f6</SHA256>
 <INLINE>
 <![CDATA[
 Menu="claude-code:4"
@@ -8733,7 +8793,7 @@ $cc_fields = [
     'fields' => [
       ['key' => 'model', 'type' => 'choice',
        'options' => ['default', 'best', 'fable', 'opus', 'sonnet', 'haiku', 'opusplan', 'opus[1m]', 'sonnet[1m]',
-                     'claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5', 'claude-haiku-4-5'],
+                     'claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5', 'claude-haiku-4-5'],
        'labels' => [
          'default'    => t('default -- whatever your account uses', 'default -- el que use tu cuenta'),
          'best'       => t('best -- Fable where you have it, otherwise Opus', 'best -- Fable si lo tienes, si no Opus'),
@@ -8746,21 +8806,12 @@ $cc_fields = [
          'sonnet[1m]' => t('sonnet[1m] -- Sonnet with a 1M-token context', 'sonnet[1m] -- Sonnet con contexto de 1M de tokens'),
        ],
        'label' => t('Model', 'Modelo'),
-       'help'  => t('The model every new session starts with. The short names (opus, sonnet...) always point at the newest version of that model, so they move forward on their own when a new one comes out; a full name such as claude-opus-5-5 stays exactly on that version. "Other" lets you type any model name that is not in the list. Leave it unset to use whatever your account uses by default.',
-                    'El modelo con el que arrancará cada sesión nueva. Los nombres cortos (opus, sonnet...) apuntan siempre a la versión más nueva de ese modelo, así que avanzan solos cuando sale una nueva; un nombre completo como claude-opus-5-5 se queda justo en esa versión. «Otro» te deja escribir cualquier modelo que no esté en la lista. Déjalo sin definir para usar el que tenga tu cuenta por defecto.')],
+       'help'  => t('The model every new session starts with. The short names (opus, sonnet...) always point at the newest version of that model, so they move forward on their own when a new one comes out; a full name such as claude-opus-5-6 stays exactly on that version. Opus 5.6 and Sonnet 5.6 need Claude Code 2.1.354 or later; the short names point at them from that version on. "Other" lets you type any model name that is not in the list. Leave it unset to use whatever your account uses by default.',
+                    'El modelo con el que arrancará cada sesión nueva. Los nombres cortos (opus, sonnet...) apuntan siempre a la versión más nueva de ese modelo, así que avanzan solos cuando sale una nueva; un nombre completo como claude-opus-5-6 se queda justo en esa versión. Opus 5.6 y Sonnet 5.6 necesitan Claude Code 2.1.354 o posterior; los nombres cortos apuntan a ellos desde esa versión. «Otro» te deja escribir cualquier modelo que no esté en la lista. Déjalo sin definir para usar el que tenga tu cuenta por defecto.')],
       ['key' => 'fallbackModel', 'type' => 'lines',
        'label' => t('Fallback models', 'Modelos de respaldo'),
        'help'  => t('One per line. If the model above is not available right now (for example, because too many people are using it), Claude tries these instead, in the order you list them. Leave it empty and Claude will simply wait for the model above to be free again.',
                     'Uno por línea. Si el modelo de arriba no está disponible en un momento dado (por ejemplo, por estar saturado), Claude probará con estos, en el orden en que los escribas. Si lo dejas vacío, Claude esperará a que el modelo de arriba vuelva a estar disponible.')],
-      ['key' => 'advisorModel', 'type' => 'choice', 'options' => ['fable', 'opus', 'sonnet'],
-       'labels' => [
-         'fable'  => t('fable -- the latest Fable', 'fable -- el Fable más reciente'),
-         'opus'   => t('opus -- the latest Opus', 'opus -- el Opus más reciente'),
-         'sonnet' => t('sonnet -- the latest Sonnet', 'sonnet -- el Sonnet más reciente'),
-       ],
-       'label' => t('Advisor', 'Asesor'),
-       'help'  => t('A second, stronger model Claude consults at the key moments of a long task: before committing to an approach, when an error keeps coming back, before saying it is done. Unset, there is no advisor. Each consultation reads the whole conversation and counts toward your plan like any other use, but Claude only calls it at those moments, not on every message. It has to be at least as capable as the Model at the top of this group -- with Opus 5.5 or Opus 5, only Fable or Opus 5 and later are accepted, and a weaker one is simply not used. On some plans Fable is billed to usage credits, and it is not saved as the advisor until you have accepted that once with /model fable. Experimental.',
-                    'Un segundo modelo, más potente, al que Claude consulta en los momentos clave de una tarea larga: antes de decidirse por un enfoque, cuando un error se repite, antes de darla por terminada. Sin definir, no hay asesor. Cada consulta lee la conversación entera y cuenta para tu plan como cualquier otro uso, pero Claude solo lo llama en esos momentos, no en cada mensaje. Tiene que ser al menos tan capaz como el Modelo del principio de este grupo -- con Opus 5.5 u Opus 5 solo se aceptan Fable u Opus 5 en adelante, y uno más débil simplemente no se usa. En algunos planes Fable se cobra de los créditos de uso, y no se guarda como asesor hasta que lo aceptes una vez con /model fable. Experimental.')],
       ['key' => 'switchModelsOnFlag', 'type' => 'bool',
        'labels' => [
          'true'  => t('Switch model and carry on', 'Cambiar de modelo y seguir'),
@@ -8771,8 +8822,8 @@ $cc_fields = [
                     'Qué pasa cuando un control de seguridad marca un mensaje: Claude Code puede cambiar al modelo de respaldo y seguir, o pararse para que elijas entre cambiar o reescribir el mensaje. Sin definir, cambia por su cuenta. Pararse significa que la sesión espera hasta que contestes. Un subagente no puede pararse a preguntar: con «Pararse y preguntarme» falla, y la sesión principal decide qué hacer con la tarea a medias (Claude Code 2.1.318 y posteriores; antes un subagente cambiaba de modelo en los dos casos).')],
       ['key' => 'effortLevel', 'type' => 'select', 'options' => ['low', 'medium', 'high', 'xhigh'],
        'label' => t('Effort level', 'Nivel de esfuerzo'),
-       'help'  => t('How hard Claude thinks before answering, by default. Higher means it reasons more thoroughly through difficult steps, but takes longer and uses more of your plan; lower answers faster and uses less, at the cost of thinking less on hard steps. If you are not sure, leave it empty -- Claude Code already picks a sensible level on its own.',
-                    'Cuánto se «piensa» una respuesta antes de darla. Más alto significa que Claude razona más a fondo los pasos difíciles, pero tarda más y gasta más de tu plan; más bajo responde antes y gasta menos, a cambio de pensar menos en esos pasos. Si no sabes cuál elegir, déjalo vacío: Claude Code ya elige por su cuenta un nivel que funciona bien en la mayoría de los casos.')],
+       'help'  => t('How hard Claude thinks before answering, by default. Higher means it reasons more thoroughly through difficult steps, but takes longer and uses more of your plan; lower answers faster and uses less, at the cost of thinking less on hard steps. If you are not sure, leave it empty -- Claude Code already picks a sensible level on its own (medium on Opus 5.6 and Sonnet 5.6). A level saved with /effort belongs to one model: the one you saved for Opus 5.5 does not carry over to Opus 5.6.',
+                    'Cuánto se «piensa» una respuesta antes de darla. Más alto significa que Claude razona más a fondo los pasos difíciles, pero tarda más y gasta más de tu plan; más bajo responde antes y gasta menos, a cambio de pensar menos en esos pasos. Si no sabes cuál elegir, déjalo vacío: Claude Code ya elige por su cuenta un nivel que funciona bien en la mayoría de los casos (medium en Opus 5.6 y Sonnet 5.6). Un nivel guardado con /effort es de un solo modelo: el que guardaste para Opus 5.5 no pasa a Opus 5.6.')],
       ['key' => 'maxEffortLevel', 'type' => 'select', 'options' => ['low', 'medium', 'high', 'xhigh', 'max'],
        'labels' => ['max' => t('max (no cap)', 'max (sin tope)')],
        'label' => t('Effort ceiling', 'Tope de esfuerzo'),
@@ -8791,8 +8842,8 @@ $cc_fields = [
                     'Cambia el tono y las instrucciones con las que trabaja Claude. Sin definir es el estilo normal de Claude Code. «Otro» es para un estilo que hayas creado tú: escribe su nombre exacto, mayúsculas incluidas -- un nombre que no coincida exactamente vuelve sin avisar al estilo normal.')],
       ['key' => 'alwaysThinkingEnabled', 'type' => 'bool',
        'label' => t('Extended thinking', 'Pensamiento extendido'),
-       'help'  => t('Makes Claude "think out loud" before answering, on every message, on models that support it -- switched on by default there. Opus 5.5, Sonnet 5.5, Haiku 5.5 and the Fable models always think, so No changes nothing on them. On other models, set it to No only if you would rather have quicker, more direct answers even on hard problems, in exchange for using fewer tokens.',
-                    'Hace que Claude «piense en voz alta» antes de responder, en todos los mensajes, en los modelos que lo permiten -- allí está activado de fábrica. Opus 5.5, Sonnet 5.5, Haiku 5.5 y los modelos Fable piensan siempre, así que en ellos No no cambia nada. En los demás, ponlo en No solo si prefieres respuestas más rápidas y directas, incluso en problemas difíciles, a cambio de gastar menos tokens.')],
+       'help'  => t('Makes Claude "think out loud" before answering, on every message, on models that support it -- switched on by default there. Opus 5.5 and 5.6, Sonnet 5.5 and 5.6, Haiku 5.5 and the Fable models always think, so No changes nothing on them. On other models, set it to No only if you would rather have quicker, more direct answers even on hard problems, in exchange for using fewer tokens.',
+                    'Hace que Claude «piense en voz alta» antes de responder, en todos los mensajes, en los modelos que lo permiten -- allí está activado de fábrica. Opus 5.5 y 5.6, Sonnet 5.5 y 5.6, Haiku 5.5 y los modelos Fable piensan siempre, así que en ellos No no cambia nada. En los demás, ponlo en No solo si prefieres respuestas más rápidas y directas, incluso en problemas difíciles, a cambio de gastar menos tokens.')],
       ['key' => 'showThinkingSummaries', 'type' => 'bool',
        'label' => t('Show what it is thinking', 'Mostrar lo que va pensando'),
        'help'  => t('Shows a readable summary of Claude\'s reasoning while it works, instead of a collapsed line. It changes nothing about how it thinks, only what you get to see.',
@@ -8816,8 +8867,8 @@ $cc_fields = [
                     'Claude te responderá en este idioma, y pondrá los nombres de las sesiones en él. Sin definir, sigue el idioma en el que le escribas. «Otro» acepta cualquier idioma, escrito en inglés (por ejemplo swedish).')],
       ['key' => 'fastMode', 'type' => 'bool',
        'label' => t('Fast mode', 'Modo rápido'),
-       'help'  => t('Runs the same model noticeably faster where it is available (Fable 5.2, Opus 5.5, Opus 5 and Opus 4.8). It is the same intelligence, not less -- what changes is the price: fast mode is charged at a premium rate, so it eats through your plan faster. Leave it unset unless speed is worth that to you. On Fable 5.2 this setting alone does nothing: fast mode stays on there only once you have turned it on with /fast while using Fable 5.2. Fast mode on Opus 4.8 is deprecated and goes away on 30 November 2026: after that, a session still on Opus 4.8 with fast mode on has its requests refused, so move it to Opus 5.5 or turn fast mode off.',
-                    'Ejecuta el mismo modelo bastante más rápido donde está disponible (Fable 5.2, Opus 5.5, Opus 5 y Opus 4.8). Es la misma inteligencia, no menos -- lo que cambia es el precio: el modo rápido se cobra a tarifa premium, así que consume tu plan más deprisa. Déjalo sin definir salvo que la velocidad te compense. En Fable 5.2 este ajuste por sí solo no hace nada: allí el modo rápido solo se mantiene cuando lo has encendido con /fast estando en Fable 5.2. El modo rápido en Opus 4.8 está obsoleto y desaparece el 30 de noviembre de 2026: a partir de entonces, una sesión que siga en Opus 4.8 con el modo rápido puesto verá rechazadas sus peticiones, así que pásala a Opus 5.5 o quita el modo rápido.')],
+       'help'  => t('Runs the same model noticeably faster where it is available (Fable 5.2, Opus 5.5 and Opus 5). It is the same intelligence, not less -- what changes is the price: fast mode is charged at a premium rate, so it eats through your plan faster. Leave it unset unless speed is worth that to you. On Fable 5.2 this setting alone does nothing: fast mode stays on there only once you have turned it on with /fast while using Fable 5.2. Opus 5.6 does not have it: with this on, a new session that would start on the latest Opus starts on Opus 5.5, and Opus 5.6 chosen by name runs at normal speed.',
+                    'Ejecuta el mismo modelo bastante más rápido donde está disponible (Fable 5.2, Opus 5.5 y Opus 5). Es la misma inteligencia, no menos -- lo que cambia es el precio: el modo rápido se cobra a tarifa premium, así que consume tu plan más deprisa. Déjalo sin definir salvo que la velocidad te compense. En Fable 5.2 este ajuste por sí solo no hace nada: allí el modo rápido solo se mantiene cuando lo has encendido con /fast estando en Fable 5.2. Opus 5.6 no lo tiene: con esto puesto, una sesión nueva que arrancaría en el Opus más reciente arranca en Opus 5.5, y Opus 5.6 elegido por su nombre va a velocidad normal.')],
       ['key' => 'fastModePerSessionOptIn', 'type' => 'bool',
        'label' => t('Ask for fast mode each session', 'Pedir el modo rápido en cada sesión'),
        'help'  => t('Makes fast mode something you turn on session by session instead of it being on by default. A sensible companion to the setting above if you only want it now and then.',
@@ -8924,12 +8975,12 @@ $cc_fields = [
          'bypassPermissions' => t('bypassPermissions -- asks about nothing at all', 'bypassPermissions -- no pregunta absolutamente nada'),
        ],
        'label' => t('Default permission mode', 'Modo de permisos por defecto'),
-       'help'  => t('The mode every new session starts in. dontAsk never stops to ask: whatever it would have asked about is simply refused, while reading and the actions you have already allowed still go ahead. bypassPermissions does not ask about anything at all -- worth thinking twice about if this server can be reached from outside your network.',
-                    'El modo con el que arranca cada sesión nueva. dontAsk nunca se para a preguntar: lo que habría preguntado simplemente se rechaza, mientras que leer y las acciones que ya hayas permitido siguen adelante. bypassPermissions no pregunta absolutamente nada -- conviene pensárselo dos veces si este servidor se puede alcanzar desde fuera de tu red.')],
+       'help'  => t('The mode every new session starts in. dontAsk never stops to ask: whatever it would have asked about is simply refused, while reading and the actions you have already allowed still go ahead. acceptEdits asks before every mv (Claude Code 2.1.340 and later) unless a rule such as Bash(mv *) allows it. bypassPermissions does not ask about anything at all -- worth thinking twice about if this server can be reached from outside your network.',
+                    'El modo con el que arranca cada sesión nueva. dontAsk nunca se para a preguntar: lo que habría preguntado simplemente se rechaza, mientras que leer y las acciones que ya hayas permitido siguen adelante. acceptEdits pregunta antes de cada mv (Claude Code 2.1.340 y posteriores) salvo que lo permita una regla como Bash(mv *). bypassPermissions no pregunta absolutamente nada -- conviene pensárselo dos veces si este servidor se puede alcanzar desde fuera de tu red.')],
       ['key' => 'permissions.allow', 'type' => 'lines',
        'label' => t('Always allow', 'Permitir siempre'),
-       'help'  => t('One rule per line. Anything that matches these, Claude does straight away, without asking you.',
-                    'Una regla por línea. Lo que coincida con estas reglas, Claude lo hace directamente, sin pedirte permiso.')],
+       'help'  => t('One rule per line. Anything that matches these, Claude does straight away, without asking you. From Claude Code 2.1.347 a rule such as Bash(rm *) no longer covers rm when xargs runs it: that asks.',
+                    'Una regla por línea. Lo que coincida con estas reglas, Claude lo hace directamente, sin pedirte permiso. Desde Claude Code 2.1.347 una regla como Bash(rm *) ya no cubre un rm ejecutado a través de xargs: eso pregunta.')],
       ['key' => 'permissions.ask', 'type' => 'lines',
        'label' => t('Always ask', 'Preguntar siempre'),
        'help'  => t('One rule per line. Anything that matches these, Claude always asks you about first, even in a mode that would otherwise let it through.',
@@ -8995,8 +9046,8 @@ $cc_fields = [
                     'Conecta el Control Remoto automáticamente cada vez que abres una sesión, sin que tengas que escribir /remote-control tú mismo.')],
       ['key' => 'disableRemoteControl', 'type' => 'bool',
        'label' => t('Disable Remote Control', 'Desactivar Control Remoto'),
-       'help'  => t('Setting this to Yes switches Remote Control off completely, including the one this plugin manages. Leave it unset unless you want it off entirely.',
-                    'Ponerlo en Sí desactiva el Control Remoto por completo, incluido el que gestiona este plugin. Déjalo sin definir salvo que quieras apagarlo del todo.')],
+       'help'  => t('Setting this to Yes switches Remote Control off completely, including the one this plugin manages. Leave it unset unless you want it off entirely. From Claude Code 2.1.339 a Yes in any settings file is enough, and a No in another one does not undo it.',
+                    'Ponerlo en Sí desactiva el Control Remoto por completo, incluido el que gestiona este plugin. Déjalo sin definir salvo que quieras apagarlo del todo. Desde Claude Code 2.1.339 basta un Sí en cualquier archivo de ajustes, y un No en otro no lo deshace.')],
       ['key' => 'inputNeededNotifEnabled', 'type' => 'bool',
        'label' => t('Tell me when it needs me', 'Avisarme cuando me necesite'),
        'help'  => t('Sends a notification to your phone when the session is waiting for an answer from you. This is the one that makes driving a session from the app practical: you find out it stopped without having to look.',
@@ -9420,12 +9471,12 @@ foreach ($cc_fields as $cc_g) foreach ($cc_g['fields'] as $cc_fd) $cc_types[$cc_
 <option value=""><?=t('Choose a preset...', 'Elegir un preajuste...')?></option>
 <option value="automatic"><?=t('Automatic', 'Automática')?></option>
 <option value="none"><?=t('Default (nothing set)', 'Por defecto (sin nada configurado)')?></option>
-<option value="opus55"><?=t('Optimized for Opus 5.5', 'Optimizado para Opus 5.5')?></option>
+<option value="opus56"><?=t('Optimized for Opus 5.6', 'Optimizado para Opus 5.6')?></option>
 </select></dd>
 </dl>
 <blockquote class="inline_help"><?=t(
-  'A preset just fills in some of the fields below for the account you are editing -- it never saves anything by itself, so you can check the values and press "Save settings" whenever you are happy with them. Automatic lets Claude Code choose the model on its own ("default") and leaves everything else alone. Default (nothing set) clears everything this preset manages, exactly as if this tab had never been touched. Optimized for Opus 5.5 makes sure Opus 5.5 is the model in use, keeps automatic conversation summarising on so a long session never runs out of room, follows the more reliable update channel, and trims the extra text that very "talkative" commands dump into the conversation -- all without turning down how much Opus 5.5 thinks, and without switching to a different, weaker model if Opus is busy: if you choose Opus 5.5, you keep using Opus 5.5.',
-  'Un preajuste solo rellena algunos de los campos de aquí abajo para la cuenta que estés editando -- no guarda nada por sí solo, así que puedes revisar los valores y pulsar «Guardar ajustes» cuando estés conforme. Automática deja que Claude Code elija el modelo por su cuenta («default») y no toca nada más. Por defecto (sin nada configurado) borra todo lo que gestiona este preajuste, tal y como si nunca hubieras tocado esta pestaña. Optimizado para Opus 5.5 asegura que se use el modelo Opus 5.5, mantiene activado el resumen automático de conversaciones largas para que nunca se quede sin espacio, sigue el canal de actualización más fiable, y recorta el texto de sobra que sueltan los comandos muy «habladores» -- todo esto sin bajarle a Opus 5.5 lo que piensa, y sin cambiar a un modelo distinto y más simple si Opus está ocupado: si eliges Opus 5.5, sigues usando Opus 5.5.'
+  'A preset just fills in some of the fields below for the account you are editing -- it never saves anything by itself, so you can check the values and press "Save settings" whenever you are happy with them. Automatic lets Claude Code choose the model on its own ("default") and leaves everything else alone. Default (nothing set) clears everything this preset manages, exactly as if this tab had never been touched. Optimized for Opus 5.6 makes sure Opus 5.6 is the model in use, keeps automatic conversation summarising on so a long session never runs out of room, follows the latest update channel (Opus 5.6 needs Claude Code 2.1.354, which the stable channel gets later), and trims the extra text that very "talkative" commands dump into the conversation -- all without turning down how much Opus 5.6 thinks, and without switching to a different, weaker model if Opus is busy: if you choose Opus 5.6, you keep using Opus 5.6.',
+  'Un preajuste solo rellena algunos de los campos de aquí abajo para la cuenta que estés editando -- no guarda nada por sí solo, así que puedes revisar los valores y pulsar «Guardar ajustes» cuando estés conforme. Automática deja que Claude Code elija el modelo por su cuenta («default») y no toca nada más. Por defecto (sin nada configurado) borra todo lo que gestiona este preajuste, tal y como si nunca hubieras tocado esta pestaña. Optimizado para Opus 5.6 asegura que se use el modelo Opus 5.6, mantiene activado el resumen automático de conversaciones largas para que nunca se quede sin espacio, sigue el canal de actualización latest (Opus 5.6 necesita Claude Code 2.1.354, que al canal stable llega más tarde), y recorta el texto de sobra que sueltan los comandos muy «habladores» -- todo esto sin bajarle a Opus 5.6 lo que piensa, y sin cambiar a un modelo distinto y más simple si Opus está ocupado: si eliges Opus 5.6, sigues usando Opus 5.6.'
 )?></blockquote>
 <span id="cc-preset-msg"></span>
 </div>
@@ -9584,7 +9635,7 @@ foreach ($cc_fields as $cc_g) foreach ($cc_g['fields'] as $cc_fd) $cc_types[$cc_
   // cheaper, lighter session, not something an "optimize this model" preset
   // should decide quietly on someone's behalf. Same reasoning for
   // fallbackModel: falling back to a weaker model on overload is a real drop
-  // in capability, and whoever picks Opus 5.5 wants to keep using Opus 5.5, not
+  // in capability, and whoever picks Opus 5.6 wants to keep using Opus 5.6, not
   // silently get Sonnet answers. What is left costs nothing in quality:
   // pinning the right model, keeping auto-compact on (already the default),
   // and trimming raw command-output noise that was never adding intelligence
@@ -9597,15 +9648,16 @@ foreach ($cc_fields as $cc_g) foreach ($cc_g['fields'] as $cc_fd) $cc_types[$cc_
     automatic: { model: 'default', fallbackModel: '', autoCompactEnabled: '', autoUpdatesChannel: '', bashOutputMaxChars: '' },
     // The blank slate: as if this tab had never been touched.
     none:      { model: '', fallbackModel: '', autoCompactEnabled: '', autoUpdatesChannel: '', bashOutputMaxChars: '' },
-    // Opus 5.5, without giving up any reasoning quality: the right model, kept
+    // Opus 5.6, without giving up any reasoning quality: the right model, kept
     // there (no weaker fallback), auto-compact on so a long session never
-    // runs out of room, the stable update channel, and a command-output cap
+    // runs out of room, the latest update channel (Opus 5.6 needs 2.1.354, and
+    // stable runs behind), and a command-output cap
     // that only cuts noise a command dumps in bulk (very verbose builds,
     // installs, logs) -- Claude can still read the full output afterwards
     // from the file Claude Code saves it to if it genuinely needs more than
     // this. effortLevel and alwaysThinkingEnabled are deliberately absent:
     // see the block comment above.
-    opus55:    { model: 'claude-opus-5-5', fallbackModel: '', autoCompactEnabled: 'true', autoUpdatesChannel: 'stable', bashOutputMaxChars: '15000' },
+    opus56:    { model: 'claude-opus-5-6', fallbackModel: '', autoCompactEnabled: 'true', autoUpdatesChannel: 'latest', bashOutputMaxChars: '15000' },
   };
 
   function fieldId(slug, key) { return 'cc-' + slug + '-' + key.replace(/\./g, '_'); }
@@ -10763,7 +10815,7 @@ if ! grep -q "rc.claude-code" "$GO_FILE" 2>/dev/null; then
 
     echo ""
     echo "-----------------------------------------------------------"
-    echo " Claude Code plugin v2026.12.06 has been installed!"
+    echo " Claude Code plugin v2026.12.22 has been installed!"
     echo ""
     echo " To use: Open terminal and run: claude"
     echo " Web UI: Settings -> Utilities -> Claude Code"
@@ -10820,7 +10872,7 @@ for pidfile in /var/run/claude-remote-control*.pid; do
     kill "$(cat "$pidfile")" 2>/dev/null || true
     rm -f "$pidfile"
 done
-rm -f /var/run/claude-remote-control*.enabled /var/run/claude-remote-control*.pin /var/run/claude-remote-control*.fresh /var/run/claude-remote-control*.exit
+rm -f /var/run/claude-remote-control*.enabled /var/run/claude-remote-control*.pin /var/run/claude-remote-control*.fresh /var/run/claude-remote-control*.exit /var/run/claude-remote-control*.logstart
 rm -f /var/run/claude-remote-control.restored /var/run/claude-remote-control.array-stopping
 # The flash copy of what was running: removing the plugin stops everything, so
 # a reinstall must not bring any of it back after the next reboot.

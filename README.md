@@ -28,6 +28,8 @@ claim of authorship over the base plugin.
 
 ### ✨ What's new
 
+- **Up to date with Claude Code 2.1.355**: Opus 5.6 and Sonnet 5.6 in the model list and in the preset,
+  and extra accounts get the main one's `rules` again, which Claude Code 2.1.347 stopped loading.
 - **A safe starting point on the Permissions tab** (thanks to hernandito, #7). Claude Code runs as
   root on Unraid, and out of the box nothing is refused outright. A few plain questions — formatting
   disks, deleting files, removing Docker containers and volumes, reboot and shutdown, packages and
@@ -42,8 +44,9 @@ claim of authorship over the base plugin.
   reboot*, off by default: with *Come back as it was*, whatever of that account was running when the
   server went down (its main session and its fixed sessions) starts again once the array is up. A
   Stop pressed before the reboot is respected.
-- **The Remote Control log no longer fills `/var/log`.** Past 4 MB it is cut down to its last 1 MB,
-  so the syslog keeps working however long a bridge stays connected.
+- **The Remote Control log is short and never fills `/var/log`.** With Claude Code 2.1.333 or later it
+  holds one dated line for each thing that happens, not a status screen repeated every second, and
+  past 4 MB it is cut down to its last 1 MB.
 - **Several Remote Control sessions at once, from the plugin** — no terminal needed. Each account can
   keep **fixed sessions** next to its main one: a name (its title on claude.ai), a folder, and a choice
   between resuming the same session on every start or opening a new one each time. They survive
@@ -173,10 +176,10 @@ claim of authorship over the base plugin.
   untouched and keeps the previous version beside it as `settings.json.bak`.
 - **A preset selector on the Config tab**: Automatic (Claude Code's own automatic model choice),
   Default (clears every field the preset manages, exactly as if the tab had never been touched),
-  and Optimized for Opus 5 — which pins the model to Opus 5, keeps auto-compact on, follows the
-  stable update channel, and caps how much raw text a very verbose command is allowed to dump into
+  and Optimized for Opus 5.6 — which pins the model to Opus 5.6, keeps auto-compact on, follows the
+  latest update channel, and caps how much raw text a very verbose command is allowed to dump into
   the conversation, **without** lowering the effort level, turning off extended thinking, or
-  falling back to a weaker model on overload: choosing Opus 5 means staying on Opus 5, at full
+  falling back to a weaker model on overload: choosing Opus 5.6 means staying on it, at full
   intelligence. A preset only fills in the fields; you still review and save.
 - **A way out when a session cannot be resumed.** Remote Control has a "Start a new session"
   button next to Start and Stop: Start resumes the session an account was last using, and this
@@ -333,6 +336,9 @@ claro al autor original, sin reclamar autoría del plugin base.
 
 ### ✨ Novedades
 
+- **Al día con Claude Code 2.1.355**: Opus 5.6 y Sonnet 5.6 en la lista de modelos y en el preajuste, y
+  las cuentas adicionales vuelven a tener las `rules` de la principal, que Claude Code 2.1.347 dejó de
+  cargar.
 - **Un punto de partida seguro en la pestaña Permisos** (gracias a hernandito, #7). En Unraid Claude
   Code corre como root, y de serie no se rechaza nada de antemano. Unas pocas preguntas sencillas
   (formatear discos, borrar archivos, quitar contenedores y volúmenes de Docker, reiniciar y apagar,
@@ -348,8 +354,9 @@ claro al autor original, sin reclamar autoría del plugin base.
   reinicio*, apagado por defecto: con *Volver como estaba*, lo que de esa cuenta estuviera corriendo
   cuando se apagó el servidor (su sesión principal y sus sesiones fijas) arranca de nuevo en cuanto el
   array está arriba. Lo que detuviste antes del reinicio sigue detenido.
-- **El registro del Control Remoto ya no llena `/var/log`.** Al pasar de 4 MB se recorta a su último
-  1 MB, así que el syslog sigue funcionando por mucho que un puente esté conectado.
+- **El registro del Control Remoto es corto y nunca llena `/var/log`.** Con Claude Code 2.1.333 o
+  posterior guarda una línea con fecha por cada cosa que pasa, no una pantalla de estado repetida cada
+  segundo, y al pasar de 4 MB se recorta a su último 1 MB.
 - **Varias sesiones de Control Remoto a la vez, desde el plugin**, sin terminal. Cada cuenta puede
   tener **sesiones fijas** junto a la principal: un nombre (su título en claude.ai), una carpeta y la
   opción de retomar siempre la misma sesión o abrir una nueva cada vez que se inicia. Sobreviven a
@@ -489,11 +496,11 @@ claro al autor original, sin reclamar autoría del plugin base.
   al lado como `settings.json.bak`.
 - **Un selector de preajustes en la pestaña Config.**: Automática (la selección automática de
   modelo del propio Claude Code), Por defecto (borra todos los campos que gestiona el preajuste,
-  tal y como si nunca se hubiera tocado la pestaña) y Optimizado para Opus 5 — que fija el modelo en
-  Opus 5, mantiene la compactación automática activada, sigue el canal de actualización estable y
+  tal y como si nunca se hubiera tocado la pestaña) y Optimizado para Opus 5.6 — que fija el modelo en
+  Opus 5.6, mantiene la compactación automática activada, sigue el canal de actualización latest y
   limita cuánto texto en bruto puede volcar un comando muy «hablador» en la conversación, **sin**
   bajarle el nivel de esfuerzo, sin desactivar el pensamiento extendido ni caer a un modelo más
-  simple si Opus está saturado: elegir Opus 5 significa seguir usando Opus 5, con toda su
+  simple si Opus está saturado: elegir Opus 5.6 significa seguir usándolo, con toda su
   inteligencia intacta. Un preajuste solo rellena los campos; tú sigues revisando y guardando.
 - **Una salida cuando una sesión ya no se puede retomar.** El Control Remoto tiene un botón
   «Iniciar sesión nueva» junto a Iniciar y Detener: Iniciar retoma la sesión que la cuenta estaba
