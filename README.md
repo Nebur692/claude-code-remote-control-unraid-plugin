@@ -28,6 +28,10 @@ claim of authorship over the base plugin.
 
 ### ✨ What's new
 
+- **Fixed sessions can be servers too** (asked for by stefanrenne, #9). Turn on *Server mode* on a
+  fixed session and its folder becomes a Remote Control server of its own: claude.ai projects,
+  claude.ai/code and the app can start sessions right in that repository, with its `CLAUDE.md`,
+  settings and memory.
 - **Up to date with Claude Code 2.1.355**: Opus 5.6 and Sonnet 5.6 in the model list and in the preset,
   and extra accounts get the main one's `rules` again, which Claude Code 2.1.347 stopped loading.
 - **A safe starting point on the Permissions tab** (thanks to hernandito, #7). Claude Code runs as
@@ -336,6 +340,10 @@ claro al autor original, sin reclamar autoría del plugin base.
 
 ### ✨ Novedades
 
+- **Las sesiones fijas también pueden ser servidores** (lo pidió stefanrenne, #9). Activa el *Modo
+  servidor* en una sesión fija y su carpeta pasa a ser un servidor de Control Remoto propio: los
+  proyectos de claude.ai, claude.ai/code y la app pueden empezar sesiones directamente en ese
+  repositorio, con su `CLAUDE.md`, sus ajustes y su memoria.
 - **Al día con Claude Code 2.1.355**: Opus 5.6 y Sonnet 5.6 en la lista de modelos y en el preajuste, y
   las cuentas adicionales vuelven a tener las `rules` de la principal, que Claude Code 2.1.347 dejó de
   cargar.

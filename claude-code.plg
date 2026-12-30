@@ -1,12 +1,27 @@
 <?xml version='1.0' standalone='yes'?>
 
-<PLUGIN name="claude-code" author="Nebur692" version="2026.12.22"
+<PLUGIN name="claude-code" author="Nebur692" version="2026.12.30"
         launch="Settings/claude-code"
         pluginURL="https://raw.githubusercontent.com/Nebur692/claude-code-remote-control-unraid-plugin/main/claude-code.plg"
         supportURL="https://github.com/Nebur692/claude-code-remote-control-unraid-plugin/issues"
         min="6.12.0">
 
 <CHANGES>
+###2026.12.30
+- Server mode for fixed sessions (issue #9, asked for by stefanrenne). Each
+  fixed session has a new "Server mode" setting, off by default, and the most
+  sessions it may hold. With it on, its folder becomes a Remote Control server
+  of its own, so claude.ai projects, claude.ai/code and the app can start
+  sessions right there, with that folder's CLAUDE.md, settings and memory.
+  Until now a fixed session had room for one session only and turned them
+  away. It works like server mode on the main session: Stop and Start brings
+  back what it was serving. Nothing changes for a session you leave as it is,
+  or for the main one.
+- Claude Code Config tab: the help says that the 1M context needs no option of
+  its own on current models, that opus[1m] and sonnet[1m] are now the same as
+  opus and sonnet, and at what size a conversation is summarised if you leave
+  "When to compact" empty (about 367,000 tokens on models with 1M).
+- Claude Code 2.1.356 to 2.1.358 reviewed: nothing in them affects the plugin.
 ###2026.12.22
 - Up to date with Claude Code 2.1.355 (2.1.333 to 2.1.355 reviewed).
 - Claude Code Config tab: Opus 5.6 and Sonnet 5.6 in the model list, and the
@@ -2077,7 +2092,7 @@ prune_versions
      taken over as "most recent"; see the connect subcommand and the
      Settings page's Session ID field. -->
 <FILE Name="/usr/local/emhttp/plugins/claude-code/scripts/remote-control.sh" Mode="0755">
-<SHA256>0eef16a768d2b90233600c6e8d53161a7b14d92a7b455bcc4193dc6296f465b4</SHA256>
+<SHA256>7a4823c7ec3b799ef8b441be88611e2c56b55532d7b0e552264c05e0979a4468</SHA256>
 <INLINE>
 <![CDATA[
 #!/bin/bash
@@ -2280,6 +2295,9 @@ del_cfg_var() {
 #                                            start, or open a new one each time
 #   RCS_MEM_<account>_S_<slot>=shared|own    share the agent memory of "/"
 #   RCS_DIR_<account>_S_<slot>=/path         optional; see get_rc_dir
+#   RCS_SERVER_<account>_S_<slot>=yes        optional; see server_mode
+#   RCS_CAP_<account>_S_<slot>=8             optional; most sessions at once
+#                                            in server mode
 #   LAST_SESSION_ID_<account>_S_<slot>       the session it resumes
 SLOT_RE='^[a-z][a-z0-9]{0,15}$'
 
@@ -2320,11 +2338,17 @@ is_running() {
     [ -f "$PIDFILE" ] && [ -d "/proc/$(cat "$PIDFILE" 2>/dev/null)" ]
 }
 
-# Server mode, for an account's main session: one "claude remote-control"
-# that holds several sessions at once, opened from claude.ai or the app, and
-# can fork them. Extra sessions are always single-session bridges.
+# Server mode: one "claude remote-control" that holds several sessions at once,
+# opened from claude.ai, the app or a claude.ai project, and can fork them. Off
+# unless turned on, for an account's main session and for each extra one apart.
+# A single-session bridge turns away a session started by a project: its one
+# place is taken (issue #9).
 server_mode() {
-    [ -z "$SLOT" ] && [ "$(get_cfg_var "RC_SERVER_$PROFILE")" = "yes" ]
+    if [ -n "$SLOT" ]; then
+        [ "$(slot_get SERVER)" = "yes" ]
+    else
+        [ "$(get_cfg_var "RC_SERVER_$PROFILE")" = "yes" ]
+    fi
 }
 
 # The display name passed to Claude Code when a session is created: the one the
@@ -2644,7 +2668,7 @@ do_run() {
     echo "=== Remote Control supervisor started $(date) (dir: $rc_dir) ===" >> "$LOGFILE"
     # Server mode: how many sessions it may hold at once, when one was set.
     SERVER_ARGS=(--spawn same-dir)
-    status=$(get_cfg_var "RC_CAPACITY_$PROFILE")
+    if [ -n "$SLOT" ]; then status=$(slot_get CAP); else status=$(get_cfg_var "RC_CAPACITY_$PROFILE"); fi
     [[ "$status" =~ ^[0-9]+$ ]] && [ "$status" -ge 1 ] && SERVER_ARGS+=(--capacity "$status")
     status=""
     server_mode && echo "=== Server mode: sessions are opened from claude.ai or the Claude app, several at a time: $(date) ===" >> "$LOGFILE"
@@ -3149,7 +3173,7 @@ case "$CMD" in
             exit 0
         fi
         require_free_folder
-        if [ -n "$SLOT" ] && [ "$(slot_get MODE)" = "fresh" ]; then
+        if [ -n "$SLOT" ] && ! server_mode && [ "$(slot_get MODE)" = "fresh" ]; then
             start_instance fresh
             echo "Remote Control starting a new session for $WHO in directory: $(get_rc_dir)"
         else
@@ -3347,7 +3371,7 @@ case "$CMD" in
         cc_log "Remote Control session '$id' added to account '$PROFILE'"
         ;;
     slot-set)
-        # slot-set <account/slot> <name|mode|mem|dir> <value>
+        # slot-set <account/slot> <name|mode|mem|dir|server|cap> <value>
         require_listed
         [ -n "$SLOT" ] || { echo "Name a session: account/slot."; exit 1; }
         field="${3:-}" value="${4:-}"
@@ -3369,6 +3393,20 @@ case "$CMD" in
                   fi
                   if [ -n "$value" ]; then save_cfg_var "RCS_DIR_${PROFILE}_S_$SLOT" "$value"; else del_cfg_var "RCS_DIR_${PROFILE}_S_$SLOT"; fi
                   echo "Folder saved: $(get_rc_dir). It applies the next time this session is started; the previous folder is left as it is." ;;
+            server) case "$value" in
+                      yes) save_cfg_var "RCS_SERVER_${PROFILE}_S_$SLOT" yes ;;
+                      no)  del_cfg_var "RCS_SERVER_${PROFILE}_S_$SLOT" ;;
+                      *)   echo "Server mode must be yes or no."; exit 1 ;;
+                  esac
+                  echo "Saved. It applies the next time this session is started: Stop and Start it." ;;
+            cap)  if [ -z "$value" ]; then
+                      del_cfg_var "RCS_CAP_${PROFILE}_S_$SLOT"
+                  elif [[ "$value" =~ ^[1-9][0-9]?$ ]] && [ "$value" -le 32 ]; then
+                      save_cfg_var "RCS_CAP_${PROFILE}_S_$SLOT" "$value"
+                  else
+                      echo "The most sessions at once must be a number from 1 to 32, or empty."; exit 1
+                  fi
+                  echo "Saved. It applies the next time this session is started: Stop and Start it." ;;
             *)    echo "Unknown setting: $field"; exit 1 ;;
         esac
         ;;
@@ -3381,7 +3419,7 @@ case "$CMD" in
         name=$(slot_get NAME)
         stop_running
         rm -f "$PINFILE" "$FRESHFILE"
-        for k in NAME MODE MEM DIR; do del_cfg_var "RCS_${k}_${PROFILE}_S_$SLOT"; done
+        for k in NAME MODE MEM DIR SERVER CAP; do del_cfg_var "RCS_${k}_${PROFILE}_S_$SLOT"; done
         del_cfg_var "$SESSION_ID_KEY"
         save_cfg_var "RCS_LIST_$PROFILE" "$(for s in $(list_slots "$PROFILE"); do [ "$s" = "$SLOT" ] || printf '%s ' "$s"; done | xargs)"
         echo "Removed the session '${name:-$SLOT}' from account '$PROFILE'. Its folder $dir was left as it is."
@@ -3441,7 +3479,7 @@ case "$CMD" in
         done
         ;;
     *)
-        echo "Usage: $0 {start|new|stop|restart|status [account[/session]] | connect [account[/session]] <session_id> | forget <session_id> | start-all|stop-account <account> | running | restart-running [version] | slot-add <account> <name> <fixed|fresh> <shared|own> [folder] | slot-set <account/session> <name|mode|mem|dir> <value> | slot-remove <account/session> | watchdog | array-stop}"
+        echo "Usage: $0 {start|new|stop|restart|status [account[/session]] | connect [account[/session]] <session_id> | forget <session_id> | start-all|stop-account <account> | running | restart-running [version] | slot-add <account> <name> <fixed|fresh> <shared|own> [folder] | slot-set <account/session> <name|mode|mem|dir|server|cap> <value> | slot-remove <account/session> | watchdog | array-stop}"
         exit 1
         ;;
 # "exit" on the same line as "esac", so bash has read it before the case runs.
@@ -3573,7 +3611,7 @@ exit(1);
 <!-- Claude account profiles: several logins on one server, either sharing
      the agent memory and settings or fully isolated. -->
 <FILE Name="/usr/local/emhttp/plugins/claude-code/scripts/profiles.sh" Mode="0755">
-<SHA256>a527a7eb6b49d2f35619df791764c4a672d339a921bc7f7739a531bd6ab08fef</SHA256>
+<SHA256>e5b54e9589941411069351c24d782a8d0146be8acfd8d1751b65097d6ebd3233</SHA256>
 <INLINE>
 <![CDATA[
 #!/bin/bash
@@ -4074,7 +4112,7 @@ cmd_remove() {
     # with whatever is in them, stay where they are.
     del_cfg_var "RCS_LIST_$slug"
     if [ -f "$PLUGIN_CFG" ]; then
-        sed -i -E "/^(RCS_(NAME|MODE|MEM|DIR)|LAST_SESSION_ID)_${slug}_S_[a-z0-9]+=/d" "$PLUGIN_CFG"
+        sed -i -E "/^(RCS_(NAME|MODE|MEM|DIR|SERVER|CAP)|LAST_SESSION_ID)_${slug}_S_[a-z0-9]+=/d" "$PLUGIN_CFG"
     fi
     dir=$(profile_dir "$slug")
     if [ "$purge" = "purge" ]; then
@@ -5416,7 +5454,7 @@ respond([
 <!-- Shared preamble and styling for the tabs. Every tab requires this once,
      so the state it computes is worked out a single time per request. -->
 <FILE Name="/usr/local/emhttp/plugins/claude-code/include/common.php" Mode="0644">
-<SHA256>de26a7b921346fc05c842cae8d0f9057463b3283403c02f0a2f60dcc930bc59e</SHA256>
+<SHA256>168ea79afd07cc0fbd134b8a9b06de74bd2a67b98090b71a9ad193142e6ce5f5</SHA256>
 <INLINE>
 <![CDATA[
 <?php
@@ -5737,7 +5775,9 @@ foreach (($profiles ?: [['slug' => 'default', 'label' => t('Main account', 'Cuen
         $sl_log = "claude-code-remote-control$sl_sfx.log";
         $sl_sid = $cfg["LAST_SESSION_ID_{$slug}_S_$sl"] ?? '';
         $sl_dir = $cfg["RCS_DIR_{$slug}_S_$sl"] ?? '';
-        [$sl_url, $sl_arch] = cc_rc_log_state("/var/log/$sl_log", $sl_sid, false);
+        $sl_server = ($cfg["RCS_SERVER_{$slug}_S_$sl"] ?? '') === 'yes';
+        $sl_cap = (string)($cfg["RCS_CAP_{$slug}_S_$sl"] ?? '');
+        [$sl_url, $sl_arch] = cc_rc_log_state("/var/log/$sl_log", $sl_sid, $sl_server);
         // The folder this session runs in, resolved the same way get_rc_dir
         // does in remote-control.sh, so the trust check reads the key Claude
         // Code actually stores.
@@ -5754,6 +5794,8 @@ foreach (($profiles ?: [['slug' => 'default', 'label' => t('Main account', 'Cuen
             'name'        => $cfg["RCS_NAME_{$slug}_S_$sl"] ?? $sl,
             'mode'        => ($cfg["RCS_MODE_{$slug}_S_$sl"] ?? 'fixed') === 'fresh' ? 'fresh' : 'fixed',
             'mem'         => ($cfg["RCS_MEM_{$slug}_S_$sl"] ?? 'shared') === 'own' ? 'own' : 'shared',
+            'server'      => $sl_server,
+            'capacity'    => preg_match('/^[0-9]+$/', $sl_cap) ? $sl_cap : '',
             'dir_cfg'     => $sl_dir,
             'dir'         => $sl_resolved_dir,
             'trusted'     => cc_folder_trusted($sl_json, $sl_resolved_dir),
@@ -6313,7 +6355,7 @@ switch ($action) {
 <!-- Session actions for the Remote Control tab: taking an old session off
      the lists, and nothing else. Never a transcript, never memory. -->
 <FILE Name="/usr/local/emhttp/plugins/claude-code/include/claude-sessions.php" Mode="0644">
-<SHA256>3a4a649b73918754de72b0b79262848c38b834ca75281f669287b657f268dd6c</SHA256>
+<SHA256>3b87b3465a816d63e98240060d724a798609f637fb03d41c164abae825a1b285</SHA256>
 <INLINE>
 <![CDATA[
 <?php
@@ -6396,6 +6438,8 @@ switch ($action) {
             case 'mode': if (!in_array($value, ['fixed', 'fresh'], true)) done(false, 'bad option'); break;
             case 'mem':  if (!in_array($value, ['shared', 'own'], true)) done(false, 'bad option'); break;
             case 'dir':  $value = rtrim($value, '/'); if (!$ok_dir($value)) done(false, 'The folder must be an absolute path of letters, digits and . _ @ + - only.'); break;
+            case 'server': if (!in_array($value, ['yes', 'no'], true)) done(false, 'bad option'); break;
+            case 'cap':  if ($value !== '' && !(preg_match('/^[1-9][0-9]?$/', $value) && (int)$value <= 32)) done(false, 'The most sessions at once must be a number from 1 to 32, or empty.'); break;
             default: done(false, 'unknown setting');
         }
         run_script($script, ['slot-set', $target, $field, $value]);
@@ -8300,7 +8344,7 @@ function cc_sync_value($v) {
 </FILE>
 
 <FILE Name="/usr/local/emhttp/plugins/claude-code/ClaudeCodeRemote.page">
-<SHA256>b01045643e560e58b25df093bc05e110f7e9c4158ebe492404d43090d598f308</SHA256>
+<SHA256>14e3f71d488ccc428e768bb4627fb3ccaf6cb867c2369518ce0c290e9d9d3549</SHA256>
 <INLINE>
 <![CDATA[
 Menu="claude-code:3"
@@ -8332,8 +8376,8 @@ Tag="desktop"
     'Hay dos cosas distintas que impiden retomar una sesión, y solo una tiene que ver con el archivado. Una sesión que el servidor ya no encuentra está archivada e inaccesible, caducada o borrada. Una sesión que sí encuentra pero que ya no tiene una máquina asociada tampoco se puede servir desde aquí, y desarchivar la conversación en claude.ai no le devuelve esa máquina: ese vínculo era del puente que la servía y se fue con él. En los dos casos la conversación sigue ahí para leerla en claude.ai; lo que no se recupera es la sesión ejecutándose en este servidor.'
 )?></p>
 <p><?=t(
-    'Several sessions at once, two ways. Fixed sessions: each one is a bridge of its own, with a name, a folder and a choice between resuming the same session on every start or opening a new one each time -- they survive reboots and updates like the main session. Server mode: the main session becomes a server that holds several sessions, which you open whenever you like from claude.ai or the Claude app (and can fork); after a restart it brings back what it was serving.',
-    'Varias sesiones a la vez, de dos maneras. Sesiones fijas: cada una es un puente propio, con su nombre, su carpeta y la opción de retomar siempre la misma sesión o abrir una nueva cada vez que se inicia -- sobreviven a reinicios y actualizaciones igual que la sesión principal. Modo servidor: la sesión principal pasa a ser un servidor que sostiene varias sesiones, que abres cuando quieras desde claude.ai o la app de Claude (y puedes bifurcar); tras un reinicio, recupera las que estaba sirviendo.'
+    'Several sessions at once, two ways. Fixed sessions: each one is a bridge of its own, with a name, a folder and a choice between resuming the same session on every start or opening a new one each time -- they survive reboots and updates like the main session. Server mode: the main session becomes a server that holds several sessions, which you open whenever you like from claude.ai or the Claude app (and can fork); after a restart it brings back what it was serving. A fixed session can be a server too, for its own folder.',
+    'Varias sesiones a la vez, de dos maneras. Sesiones fijas: cada una es un puente propio, con su nombre, su carpeta y la opción de retomar siempre la misma sesión o abrir una nueva cada vez que se inicia -- sobreviven a reinicios y actualizaciones igual que la sesión principal. Modo servidor: la sesión principal pasa a ser un servidor que sostiene varias sesiones, que abres cuando quieras desde claude.ai o la app de Claude (y puedes bifurcar); tras un reinicio, recupera las que estaba sirviendo. Una sesión fija también puede ser un servidor, para su propia carpeta.'
 )?></p>
 <p><?=t(
     'Claude Code serves only one Remote Control per folder, so every fixed session has a folder of its own (by default under appdata, so its approved permissions survive a reboot). It starts with a copy of the permission rules approved for /, and by default shares the agent memory of / so it knows what the main session knows.',
@@ -8509,7 +8553,7 @@ Tag="desktop"
 <input type="hidden" name="#arg[1]" value="<?=htmlspecialchars($sl['target'])?>">
 <input type="submit" value="<?=$sl['running'] ? t('Stop', 'Detener') : t('Start', 'Iniciar')?>">
 </form>
-<?php if ($sl['mode'] === 'fixed'): ?>
+<?php if ($sl['mode'] === 'fixed' && !$sl['server']): ?>
 <form method="POST" action="/update.php" target="progressFrame" style="display:contents;">
 <input type="hidden" name="#command" value="/usr/local/emhttp/plugins/claude-code/scripts/remote-control.sh">
 <input type="hidden" name="#arg[0]" value="new">
@@ -8527,11 +8571,24 @@ Tag="desktop"
 )?></blockquote>
 <?php endif; ?>
 <dl>
-<dt><?=t('Each start:', 'Al iniciar:')?></dt>
-<dd><span class="buttons-spaced"><select onchange="claudeSlot('<?=htmlspecialchars($rc['slug'])?>', {action:'slot-set', target:'<?=htmlspecialchars($sl['target'], ENT_QUOTES)?>', field:'mode', value:this.value});">
+<dt><?=t('Server mode:', 'Modo servidor:')?></dt>
+<dd><span class="buttons-spaced"><select onchange="claudeSlot('<?=htmlspecialchars($rc['slug'])?>', {action:'slot-set', target:'<?=htmlspecialchars($sl['target'], ENT_QUOTES)?>', field:'server', value:this.value});">
+<option value="no"<?=$sl['server'] ? '' : ' selected'?>><?=t('No, a single session', 'No, una sola sesión')?></option>
+<option value="yes"<?=$sl['server'] ? ' selected' : ''?>><?=t('Yes, several at once', 'Sí, varias a la vez')?></option>
+</select>
+<?php if ($sl['server']): ?>
+<input type="number" min="1" max="32" value="<?=htmlspecialchars($sl['capacity'])?>" placeholder="32" title="<?=t('Most sessions at once', 'Máximo de sesiones a la vez')?>" style="width:6em;" onchange="claudeSlot('<?=htmlspecialchars($rc['slug'])?>', {action:'slot-set', target:'<?=htmlspecialchars($sl['target'], ENT_QUOTES)?>', field:'cap', value:this.value});">
+<?php endif; ?></span></dd>
+</dl>
+<dl>
+<dt><?=$sl['server'] ? t('Memory:', 'Memoria:') : t('Each start:', 'Al iniciar:')?></dt>
+<dd><span class="buttons-spaced">
+<?php if (!$sl['server']): ?>
+<select onchange="claudeSlot('<?=htmlspecialchars($rc['slug'])?>', {action:'slot-set', target:'<?=htmlspecialchars($sl['target'], ENT_QUOTES)?>', field:'mode', value:this.value});">
 <option value="fixed"<?=$sl['mode'] === 'fixed' ? ' selected' : ''?>><?=t('Resume the same session', 'Retomar siempre la misma sesión')?></option>
 <option value="fresh"<?=$sl['mode'] === 'fresh' ? ' selected' : ''?>><?=t('Open a new session', 'Abrir una sesión nueva')?></option>
 </select>
+<?php endif; ?>
 <select onchange="claudeSlot('<?=htmlspecialchars($rc['slug'])?>', {action:'slot-set', target:'<?=htmlspecialchars($sl['target'], ENT_QUOTES)?>', field:'mem', value:this.value});">
 <option value="shared"<?=$sl['mem'] === 'shared' ? ' selected' : ''?>><?=t('Memory shared with /', 'Memoria compartida con /')?></option>
 <option value="own"<?=$sl['mem'] === 'own' ? ' selected' : ''?>><?=t('Memory of its own', 'Memoria propia')?></option>
@@ -8583,8 +8640,8 @@ Tag="desktop"
 <?php endif; ?>
 <p id="claude-slot-msg-<?=htmlspecialchars($rc['slug'])?>"></p>
 <blockquote class="inline_help"><?=t(
-    '"Resume the same session" comes back to the same conversation on every start, like the main session. "Open a new session" starts a clean one each time you press Start (the old ones stay in your list on claude.ai); a restart the plugin does by itself, after an update, still resumes. The name is the title the session gets on claude.ai when it is created. The folder is optional: by default each session gets one under appdata, and two bridges can never share one. Remove forgets the session\'s settings and stops it; nothing on disk is deleted.',
-    '«Retomar siempre la misma sesión» vuelve a la misma conversación cada vez que se inicia, como la sesión principal. «Abrir una sesión nueva» empieza una limpia cada vez que pulsas Iniciar (las anteriores siguen en tu lista de claude.ai); un reinicio que haga el propio plugin, tras una actualización, sigue retomando. El nombre es el título que recibe la sesión en claude.ai al crearse. La carpeta es opcional: por defecto cada sesión tiene una dentro de appdata, y dos puentes nunca pueden compartir carpeta. Quitar olvida la configuración de la sesión y la detiene; no se borra nada del disco.'
+    '"Resume the same session" comes back to the same conversation on every start, like the main session. "Open a new session" starts a clean one each time you press Start (the old ones stay in your list on claude.ai); a restart the plugin does by itself, after an update, still resumes. The name is the title the session gets on claude.ai when it is created. The folder is optional: by default each session gets one under appdata, and two bridges can never share one. Server mode makes that folder a server of its own: several sessions at once, opened from claude.ai, the app or a claude.ai project, all starting there with that folder\'s CLAUDE.md and settings. Sessions then get generated titles, not this name, and Stop and Start brings back what it was serving. Each server uses about 110 MB of RAM, plus some 210 MB for every session in use. Remove forgets the session\'s settings and stops it; nothing on disk is deleted.',
+    '«Retomar siempre la misma sesión» vuelve a la misma conversación cada vez que se inicia, como la sesión principal. «Abrir una sesión nueva» empieza una limpia cada vez que pulsas Iniciar (las anteriores siguen en tu lista de claude.ai); un reinicio que haga el propio plugin, tras una actualización, sigue retomando. El nombre es el título que recibe la sesión en claude.ai al crearse. La carpeta es opcional: por defecto cada sesión tiene una dentro de appdata, y dos puentes nunca pueden compartir carpeta. El modo servidor convierte esa carpeta en un servidor propio: varias sesiones a la vez, abiertas desde claude.ai, la app o un proyecto de claude.ai, todas arrancando ahí con el CLAUDE.md y los ajustes de esa carpeta. Entonces las sesiones llevan títulos generados, no este nombre, y al detener e iniciar recupera lo que estaba sirviendo. Cada servidor ocupa unos 110 MB de RAM, más unos 210 MB por cada sesión en uso. Quitar olvida la configuración de la sesión y la detiene; no se borra nada del disco.'
 )?></blockquote>
 </div>
 <?php endforeach; ?>
@@ -8733,7 +8790,7 @@ if ($rc_owner === '') {
 </FILE>
 
 <FILE Name="/usr/local/emhttp/plugins/claude-code/ClaudeCodeConfig.page">
-<SHA256>4f18bbccb9c94572f9b3ed23fef19f28666f49a9436693e9438d4eb9402095f6</SHA256>
+<SHA256>e886723e20dc940f12045fe81dfc2cf214549a2179d8217b24c39e333c7823a0</SHA256>
 <INLINE>
 <![CDATA[
 Menu="claude-code:4"
@@ -8802,12 +8859,12 @@ $cc_fields = [
          'sonnet'     => t('sonnet -- the latest Sonnet', 'sonnet -- el Sonnet más reciente'),
          'haiku'      => t('haiku -- the latest Haiku', 'haiku -- el Haiku más reciente'),
          'opusplan'   => t('opusplan -- Opus to plan, Sonnet to carry it out', 'opusplan -- Opus para planificar, Sonnet para ejecutar'),
-         'opus[1m]'   => t('opus[1m] -- Opus with a 1M-token context', 'opus[1m] -- Opus con contexto de 1M de tokens'),
-         'sonnet[1m]' => t('sonnet[1m] -- Sonnet with a 1M-token context', 'sonnet[1m] -- Sonnet con contexto de 1M de tokens'),
+         'opus[1m]'   => t('opus[1m] -- the same as opus: the latest one already has 1M', 'opus[1m] -- igual que opus: el más reciente ya tiene 1M'),
+         'sonnet[1m]' => t('sonnet[1m] -- the same as sonnet: the latest one already has 1M', 'sonnet[1m] -- igual que sonnet: el más reciente ya tiene 1M'),
        ],
        'label' => t('Model', 'Modelo'),
-       'help'  => t('The model every new session starts with. The short names (opus, sonnet...) always point at the newest version of that model, so they move forward on their own when a new one comes out; a full name such as claude-opus-5-6 stays exactly on that version. Opus 5.6 and Sonnet 5.6 need Claude Code 2.1.354 or later; the short names point at them from that version on. "Other" lets you type any model name that is not in the list. Leave it unset to use whatever your account uses by default.',
-                    'El modelo con el que arrancará cada sesión nueva. Los nombres cortos (opus, sonnet...) apuntan siempre a la versión más nueva de ese modelo, así que avanzan solos cuando sale una nueva; un nombre completo como claude-opus-5-6 se queda justo en esa versión. Opus 5.6 y Sonnet 5.6 necesitan Claude Code 2.1.354 o posterior; los nombres cortos apuntan a ellos desde esa versión. «Otro» te deja escribir cualquier modelo que no esté en la lista. Déjalo sin definir para usar el que tenga tu cuenta por defecto.')],
+       'help'  => t('The model every new session starts with. The short names (opus, sonnet...) always point at the newest version of that model, so they move forward on their own when a new one comes out; a full name such as claude-opus-5-6 stays exactly on that version. Opus 5.6 and Sonnet 5.6 need Claude Code 2.1.354 or later; the short names point at them from that version on. The 1M-token context needs no option of its own: Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5 and the Fable models all have it as they are. "Other" lets you type any model name that is not in the list. Leave it unset to use whatever your account uses by default.',
+                    'El modelo con el que arrancará cada sesión nueva. Los nombres cortos (opus, sonnet...) apuntan siempre a la versión más nueva de ese modelo, así que avanzan solos cuando sale una nueva; un nombre completo como claude-opus-5-6 se queda justo en esa versión. Opus 5.6 y Sonnet 5.6 necesitan Claude Code 2.1.354 o posterior; los nombres cortos apuntan a ellos desde esa versión. El contexto de 1M de tokens no necesita ninguna opción: Opus 4.7 y posteriores, Sonnet 5 y posteriores, Haiku 5.5 y los Fable lo traen de serie. «Otro» te deja escribir cualquier modelo que no esté en la lista. Déjalo sin definir para usar el que tenga tu cuenta por defecto.')],
       ['key' => 'fallbackModel', 'type' => 'lines',
        'label' => t('Fallback models', 'Modelos de respaldo'),
        'help'  => t('One per line. If the model above is not available right now (for example, because too many people are using it), Claude tries these instead, in the order you list them. Leave it empty and Claude will simply wait for the model above to be free again.',
@@ -8902,8 +8959,8 @@ $cc_fields = [
                     'Cuando dejas una conversación larga (más de 200.000 tokens) sin tocar durante una hora más o menos, Claude la resume antes de que caduque la caché, y así tu siguiente mensaje envía el resumen en vez de la conversación entera. Activado de fábrica, y sólo mientras esté activada la compactación automática de arriba. Desactívalo para conservar la conversación completa, te ausentes lo que te ausentes.')],
       ['key' => 'autoCompactWindow', 'type' => 'number', 'min' => 100000, 'max' => 1000000,
        'label' => t('When to compact (tokens)', 'Cuándo compactar (tokens)'),
-       'help'  => t('How full the conversation gets, in tokens, before Claude summarises the older part of it: between 100000 and 1000000, and never more than the model can hold. Leave it empty unless you have a reason -- Claude Code already picks a size that suits each model, and compacting sooner means doing it more often and with a coarser summary.',
-                    'Cuánto se llena la conversación, en tokens, antes de que Claude resuma la parte más antigua: entre 100000 y 1000000, y nunca más de lo que cabe en el modelo. Déjalo vacío salvo que tengas un motivo -- Claude Code ya elige un tamaño adecuado para cada modelo, y compactar antes significa hacerlo más veces y con un resumen más basto.')],
+       'help'  => t('How full the conversation gets, in tokens, before Claude summarises the older part of it: between 100000 and 1000000, and never more than the model can hold. Left empty, Claude Code picks the size: on models with a 1M context it summarises at about 367,000 tokens, not at the full million, so that long conversations use less of your plan. That is what Anthropic recommends. With 1000000 it waits until about 967,000, and every message in a conversation that long costs more. A lower number summarises more often and more coarsely. A size saved with /autocompact for one model wins over this one.',
+                    'Cuánto se llena la conversación, en tokens, antes de que Claude resuma la parte más antigua: entre 100000 y 1000000, y nunca más de lo que cabe en el modelo. Vacío, el tamaño lo elige Claude Code: en los modelos con 1M de contexto resume a unos 367.000 tokens, no al llegar al millón, para que las conversaciones largas gasten menos plan. Es lo que recomienda Anthropic. Con 1000000 espera hasta unos 967.000, y cada mensaje de una conversación tan larga gasta más. Un número más bajo resume más veces y de forma más basta. Un tamaño guardado con /autocompact para un modelo manda sobre este.')],
       ['key' => 'bashOutputMaxChars', 'type' => 'number', 'min' => 4000, 'max' => 128000,
        'label' => t('Command output limit', 'Límite de salida de comandos'),
        'help'  => t('How much text from a command\'s output Claude sees right away, before it has to go and look for the rest. Some commands print a huge amount of text that rarely matters (long installs, big log files); a lower number stops that from piling up in the conversation for nothing, and Claude can still read the full output afterwards from a file if it genuinely needs to. Default is 30000, and the highest you can set is 128000.',
@@ -10815,7 +10872,7 @@ if ! grep -q "rc.claude-code" "$GO_FILE" 2>/dev/null; then
 
     echo ""
     echo "-----------------------------------------------------------"
-    echo " Claude Code plugin v2026.12.22 has been installed!"
+    echo " Claude Code plugin v2026.12.30 has been installed!"
     echo ""
     echo " To use: Open terminal and run: claude"
     echo " Web UI: Settings -> Utilities -> Claude Code"
